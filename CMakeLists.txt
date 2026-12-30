@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)  # SOURCE_SUBDIR below needs 3.18
-project(project_x VERSION 0.1.0 LANGUAGES C CXX)
+project(shellm VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,21 +26,21 @@ else()
   set(PX_PLATFORM src/platform_posix.cpp)
 endif()
 
-add_executable(project_x src/main.cpp src/filter.cpp src/render.cpp ${PX_PLATFORM})
-target_compile_definitions(project_x PRIVATE PX_VERSION="${PROJECT_VERSION}")
-target_link_libraries(project_x PRIVATE md4c)
+add_executable(shellm src/main.cpp src/filter.cpp src/render.cpp ${PX_PLATFORM})
+target_compile_definitions(shellm PRIVATE PX_VERSION="${PROJECT_VERSION}")
+target_link_libraries(shellm PRIVATE md4c)
 
 if(MSVC)
   # /utf-8: the sources contain box-drawing characters and bullets
-  target_compile_options(project_x PRIVATE /W4 /utf-8 /permissive-)
+  target_compile_options(shellm PRIVATE /W4 /utf-8 /permissive-)
 else()
-  target_compile_options(project_x PRIVATE -Wall -Wextra)
+  target_compile_options(shellm PRIVATE -Wall -Wextra)
 endif()
 
 if(WIN32)
-  target_compile_definitions(project_x PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+  target_compile_definitions(shellm PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 elseif(NOT APPLE)
-  target_link_libraries(project_x PRIVATE util)  # forkpty
+  target_link_libraries(shellm PRIVATE util)  # forkpty
 endif()
 
-install(TARGETS project_x RUNTIME DESTINATION bin)
+install(TARGETS shellm RUNTIME DESTINATION bin)

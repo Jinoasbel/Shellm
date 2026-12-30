@@ -1,93 +1,228 @@
-# PROJECT_X (v0.1)
+# Shellm (Shell + LLM)
 
-Shows `llama-cli` answers as rendered markdown, right in the terminal, on every turn of a chat.
+**Render Markdown directly in your terminal while interacting with local LLMs.**
+
+## The Problem
+
+Local LLMs have become increasingly capable, and inference engines such as [llama.cpp](https://github.com/ggml-org/llama.cpp) make running them locally more accessible than ever, with relatively low system resource requirements.
+
+However, there is a usability problem: LLMs are designed to produce structured responses, predominantly in Markdown. Traditional terminals do not natively render Markdown, meaning headings, tables, code blocks, lists, and other formatting elements appear as raw text.
+
+Existing Markdown viewers generally require saving the response as a `.md` file before rendering it. This becomes particularly inconvenient during interactive conversations, where responses are generated continuously rather than stored as individual files.
+
+**Shellm addresses this gap by rendering Markdown directly inside the terminal as the LLM generates its response.**
+
+## V 0.1
+
+Shellm acts as a wrapper around `llama-cli`, intercepting its output and rendering Markdown directly in the terminal on every turn of an interactive conversation.
+
+## Usage
 
 ```sh
-project_x llama-cli -m model.gguf      # instead of: llama-cli -m model.gguf
+shellm llama-cli -m model.gguf
+```
+
+Instead of invoking `llama-cli` directly:
+
+```sh
+llama-cli -m model.gguf
+```
+
+Shellm also supports rendering an existing Markdown file:
+
+```sh
+shellm --render answer.md
 ```
 
 ## Build
 
-Needs CMake 3.18+, a C++17 compiler, git, and network access on the first configure (to fetch
-[md4c](https://github.com/mity/md4c), the markdown parser).
+### Requirements
 
-Linux or macOS:
+- CMake 3.18+
+- C++17 compatible compiler
+- Git
+- Network access during the first configuration (to fetch [md4c](https://github.com/mity/md4c), the Markdown parser).
+
+### Linux / macOS
 
 ```sh
 cmake -B build
 cmake --build build
-./build/project_x llama-cli -m model.gguf
+./build/shellm llama-cli -m model.gguf
 ```
 
-Windows with Visual Studio (MSVC):
+### Windows (Visual Studio / MSVC)
 
 ```bat
 cmake -B build
 cmake --build build --config Release
-build\Release\project_x.exe llama-cli -m model.gguf
+build\Release\shellm.exe llama-cli -m model.gguf
 ```
 
-`llama-cli` must be on your `PATH`, or give its full path.
+`llama-cli` must be available in your system's `PATH`, or you must provide its full executable path.
 
-Try it without a model (Linux/macOS): `./build/project_x tests/fake-llama-cli.py`
-Render a saved file: `project_x --render answer.md`
+### Testing without a model
 
-## What gets rendered
+On Linux/macOS, you can test Shellm using the included mock executable:
 
-Headings, bold, italic, strikethrough, inline code, links, nested and task lists, quotes,
-tables, rules and fenced code blocks. Answers stream as they are generated.
+```sh
+./build/shellm tests/fake-llama-cli.py
+```
 
-## How it works
+## Supported Markdown Elements
 
-`llama-cli` colours your input and then resets the colour; plain-coloured text after that is
-treated as markdown. Finished blocks are printed once, and only the unfinished block is redrawn.
+Shellm currently renders:
 
-To capture the output, Linux and macOS run `llama-cli` inside a pseudo-terminal, because it
-writes to the terminal device directly. On Windows it writes to stdout, so a pipe is used.
+- Headings
+- **Bold**, *italic*, and ~~strikethrough~~
+- Inline code
+- Links
+- Ordered and unordered lists
+- Nested lists and task lists
+- Blockquotes
+- Tables
+- Horizontal rules
+- Fenced code blocks
 
-## On Windows
+Responses are rendered progressively as they are generated, maintaining the interactive experience of the original terminal interface.
 
-- Needs Windows 10 or later; Windows Terminal is recommended.
-- With its output piped, `llama-cli` uses basic line input, so Tab completion is not available.
-- `project_x` adds `--color on` to the command, which needs a current llama.cpp build.
-- Text typed while an answer is still streaming may be echoed out of place.
+## Architecture and Internals
+
+Shellm sits between `llama-cli` and your terminal. Its job is divided into three main responsibilities:
+
+### 1. Capturing the Output
+
+Normally, communication between two programs can be handled using a pipe:
+
+```sh
+llama-cli | renderer
+```
+
+However, this approach does not work reliably with `llama-cli` on Linux and macOS because it writes its interactive chat output directly to `/dev/tty`, bypassing standard output redirection.
+
+To overcome this, Shellm creates a **pseudo-terminal (PTY)**, essentially a virtual terminal with two ends.
+
+`llama-cli` interacts with one end as though it were connected to a real terminal, while Shellm controls the other end and captures its output.
+
+This is the same general technique used by tools such as SSH and tmux.
+
+**Linux / macOS**
+
+```text
+Keyboard → Shellm → Pseudo-terminal → llama-cli
+Screen   ← Shellm ← Pseudo-terminal ← llama-cli
+```
+
+**Windows**
+
+```text
+Keyboard ───────────────────────────→ llama-cli
+Screen   ← Shellm ← Pipe ←────────── llama-cli
+```
+
+Windows follows a simpler approach because `llama-cli` writes its output to standard output, allowing Shellm to capture it through a regular pipe.
+
+### 2. Identifying the LLM Response
+
+Shellm needs to distinguish between user input, generated responses, and terminal metadata.
+
+Simply looking for a prompt character such as `>` is unreliable because the generated Markdown itself may contain blockquotes or other text with the same character.
+
+Instead, Shellm uses the ANSI escape sequences emitted by `llama-cli` to identify different sections of the output.
+
+For example:
+
+```text
+ESC[32m  > what is a pointer?
+ESC[0m   A **pointer** is ...
+ESC[35m  [ Prompt: ... t/s ]
+ESC[0m
+ESC[32m  >
+```
+
+The colour sequences provide useful context:
+
+| Sequence | Meaning | Shellm behaviour |
+|---|---|---|
+| `ESC[32m` | Green | User input; preserve as is |
+| `ESC[0m` | Reset | Generated response; render as Markdown |
+| `ESC[35m` | Magenta | Timing and prompt metadata; preserve as is |
+
+This allows Shellm to identify the generated response without accidentally interpreting user input or terminal metadata as Markdown.
+
+### 3. Rendering While Streaming
+
+LLM responses arrive incrementally, often a few characters or tokens at a time.
+
+This creates a challenge for Markdown rendering because formatting elements may not be complete when the renderer receives them.
+
+For example, consider a response arriving in two parts:
+
+```text
+**imp
+```
+
+At this point, the bold formatting is incomplete. Rendering it immediately would expose the Markdown markers.
+
+The next part arrives:
+
+```text
+ortant**
+```
+
+Now the complete Markdown element can be rendered correctly.
+
+Shellm handles this by temporarily redrawing unfinished blocks:
+
+1. New text is received and appended to the current block.
+2. The current block is rendered.
+3. If the block is still incomplete, the cursor moves back and the previous rendering is erased.
+4. When additional text arrives, the block is rendered again.
+5. Once a block is considered complete, it is printed permanently.
+
+A blank line or closing code fence generally indicates that a block has finished.
+
+This approach avoids redrawing the entire response every time new text arrives. That is important because terminal lines that have already scrolled off-screen cannot reliably be erased, which would otherwise result in duplicated output.
+
+## Platform-Specific Behaviour
+
+### Windows
+
+- Requires Windows 10 or later.
+- Windows Terminal is recommended.
+- When output is piped, `llama-cli` uses basic line input, so Tab completion is unavailable.
+- Shellm automatically adds `--color on` to the command, requiring a recent `llama.cpp` build.
+- Text entered while a response is still streaming may be echoed out of place.
+
+### Linux / macOS
+
+- Uses a pseudo-terminal to capture interactive output.
+- Colour output must remain enabled for Markdown rendering.
+- Older `llama.cpp` builds may require explicitly passing `--color`.
 
 ## Limitations
 
-- Colour must be on. On Linux/macOS, `--color off` disables rendering and older llama.cpp
-  builds need `--color`.
-- While one block is longer than the screen, only its tail is shown until it finishes.
-- No syntax highlighting or LaTeX maths yet. Reasoning (`[Start thinking]`) is left as plain text.
-- Some emoji and complex scripts have terminal-dependent widths, which can misalign tables.
-- Resizing the window while an answer streams can leave a few stray lines.
-- When input or output is piped, `project_x` runs the command unchanged.
+- **Colour dependency:** Rendering depends on the ANSI colour sequences currently emitted by `llama-cli`. Disabling colour output prevents Shellm from identifying the response correctly.
+- **Long blocks:** While a block is longer than the visible terminal area, only its tail is displayed until the block is completed.
+- **No syntax highlighting:** Code blocks are rendered, but programming-language syntax highlighting is not currently implemented.
+- **No LaTeX rendering:** Mathematical expressions are displayed as plain text.
+- **Reasoning output:** Sections such as `[Start thinking]` are left as plain text.
+- **Character widths:** Certain emoji and complex scripts have terminal-dependent display widths, which can misalign tables.
+- **Terminal resizing:** Resizing the terminal during streaming may leave a few stray lines.
+- **Piped input/output:** When input or output is already piped, Shellm runs the underlying command unchanged.
 
----
-## format and add these contents
-project_x sits between llama-cli and your screen, and has to do three things.
+## Future Improvements
 
-1. Capture the output. Normally you'd pipe one program into another (llama-cli | renderer). On Linux and macOS that fails, because llama-cli writes its chat text to /dev/tty, which means "the terminal itself", and so skips the pipe. So project_x creates a pseudo-terminal, a fake terminal with two ends. llama-cli thinks it has a real one, while project_x holds the other end. ssh and tmux use the same trick.
+Potential areas for future development include:
 
-Linux/macOS:   keyboard → project_x → pseudo-terminal → llama-cli
-               screen   ← project_x ← pseudo-terminal ← llama-cli
+- Syntax highlighting for fenced code blocks.
+- LaTeX mathematical expression rendering.
+- More robust response detection independent of `llama-cli` colour formatting.
+- Improved terminal resizing and streaming behaviour.
+- Broader support for terminal emulators and inference engines.
 
-Windows:       keyboard ─────────────────────────────→ llama-cli
-               screen   ← project_x ← pipe ←────────── llama-cli
+## License
 
-Windows is simpler because llama-cli writes to ordinary output there, which a pipe can catch.
+Shellm is an open-source project distributed under the **MIT License**.
 
-2. Find the answers. Terminals change colour when a program sends invisible codes, written here as ESC[...m. The stream from llama-cli looks roughly like this:
-
-ESC[32m  > what is a pointer?     green: your input, left as is
-ESC[0m   A **pointer** is ...     reset: the answer, rendered
-ESC[35m  [ Prompt: ... t/s ]      magenta: timings, left as is
-ESC[0m
-ESC[32m  >                        green: your next turn
-
-Looking for > alone wouldn't work, since an answer can contain > as a markdown quote.
-
-3. Draw while it streams. An answer arrives a few characters at a time. If only this is **imp has arrived, the bold isn't closed yet, so the asterisks show for a moment. When ortant** arrives, project_x moves the cursor up, erases that unfinished block and draws it again, now in bold.
-
-A blank line or a closing code fence usually means a block is finished, so it's printed for the last time. Redrawing the whole answer each time would be simpler, but lines that have scrolled off the screen can't be erased, so you'd get duplicates.
-
-The weak point is step 2: it depends on how llama-cli currently colours things, so a future llama.cpp update could break it.
+See [LICENSE](LICENSE) for details.
