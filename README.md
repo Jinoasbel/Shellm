@@ -2,6 +2,7 @@
 
 ![Version](https://img.shields.io/badge/version-0.2.0-blue)
 ![C++](https://img.shields.io/badge/C%2B%2B-17-blue)
+![CMake](https://img.shields.io/badge)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![GitHub release](https://img.shields.io/github/v/release/Jinoasbel/shellm)
