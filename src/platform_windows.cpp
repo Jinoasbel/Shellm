@@ -27,7 +27,7 @@ void write_all(HANDLE handle, const std::string & s) {
     }
 }
 
-// our command line without "project_x", so the user's quoting and Unicode survive
+// our command line without "shellm", so the user's quoting and Unicode survive
 std::wstring child_command_line() {
     const wchar_t * p = GetCommandLineW();
     if (*p == L'"') {
@@ -90,7 +90,7 @@ int run(char ** cmd) {
     if (interactive) {
         SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
         if (!CreatePipe(&read_end, &write_end, &sa, 0)) {
-            std::fprintf(stderr, "project_x: cannot create a pipe (error %lu)\n", GetLastError());
+            std::fprintf(stderr, "shellm: cannot create a pipe (error %lu)\n", GetLastError());
             return 1;
         }
         SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
@@ -101,13 +101,13 @@ int run(char ** cmd) {
         // colours mark where answers start, and llama-cli turns them off for a pipe
         if (is_llama_chat(cmd[0])) {
             command += L" --color on";
-            std::puts("project_x: starting, loading the model may take a while...");
+            std::puts("shellm: starting, loading the model may take a while...");
             std::fflush(stdout);
         }
     }
 
     if (!CreateProcessW(nullptr, &command[0], nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
-        std::fprintf(stderr, "project_x: cannot run %s (error %lu)\n", cmd[0], GetLastError());
+        std::fprintf(stderr, "shellm: cannot run %s (error %lu)\n", cmd[0], GetLastError());
         if (interactive) {
             CloseHandle(read_end);
             CloseHandle(write_end);

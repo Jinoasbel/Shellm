@@ -11,6 +11,7 @@ bool blank(std::string_view s) { return s.find_first_not_of(" \t\r\n") == std::s
 size_t commit_point(const std::string & s) {
     size_t cut = 0, fence_len = 0, fence_indent = 0;
     char fence = 0;
+    const char * math = nullptr;  // closer of an open block of display maths
     bool content = false, blank_seen = false;
     for (size_t pos = 0; pos < s.size();) {
         size_t eol = s.find('\n', pos);
@@ -27,6 +28,8 @@ size_t commit_point(const std::string & s) {
                 fence = 0;
                 if (fence_indent == 0) cut = eol + 1;
             }
+        } else if (math) {
+            if (line.find(math) != std::string_view::npos) math = nullptr;
         } else if (blank(t)) {
             blank_seen = content;
         } else {
@@ -35,6 +38,12 @@ size_t commit_point(const std::string & s) {
             if (indent == 0 && (blank_seen || (opens && content))) cut = pos;
             blank_seen = false;
             content = true;
+            auto unclosed = [&](const char * open, const char * close) {
+                if (t.find(open) == 0 && t.find(close, 2) == std::string_view::npos) math = close;
+            };
+            unclosed("$$", "$$");
+            unclosed("\\[", "\\]");
+            unclosed("\\begin{", "\\end{");
             if (opens) {
                 fence = t[0];
                 fence_len = run;

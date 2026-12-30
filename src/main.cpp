@@ -1,4 +1,4 @@
-// project_x: run llama-cli and render its markdown.
+// shellm: run llama-cli and render its markdown.
 #include "platform.hpp"
 #include "render.hpp"
 
@@ -11,18 +11,18 @@
 namespace {
 
 const char * USAGE =
-    "project_x " PX_VERSION " - markdown rendering for llama.cpp in the terminal\n\n"
+    "shellm " PX_VERSION " - markdown rendering for llama.cpp in the terminal\n\n"
     "usage:\n"
-    "  project_x <command> [args...]    e.g. project_x llama-cli -m model.gguf\n"
-    "  project_x --render [file.md]     render a saved file (or stdin)\n"
-    "  project_x --help | --version\n";
+    "  shellm <command> [args...]    e.g. shellm llama-cli -m model.gguf\n"
+    "  shellm --render [file.md]     render a saved file (or stdin)\n"
+    "  shellm --help | --version\n";
 
 int render_file(const char * path) {
     std::ifstream file;
     if (path) {
         file.open(path, std::ios::binary);
         if (!file) {
-            std::fprintf(stderr, "project_x: cannot open %s\n", path);
+            std::fprintf(stderr, "shellm: cannot open %s\n", path);
             return 1;
         }
     }
@@ -41,7 +41,7 @@ int dispatch(int argc, char ** argv) {
     }
     std::string first = argv[1];
     if (first == "-h" || first == "--help") { std::fputs(USAGE, stdout); return 0; }
-    if (first == "--version") { std::puts("project_x " PX_VERSION); return 0; }
+    if (first == "--version") { std::puts("shellm " PX_VERSION); return 0; }
     if (first == "--render") return render_file(argc > 2 ? argv[2] : nullptr);
     return platform::run(argv + 1);
 }

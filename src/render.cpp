@@ -1,4 +1,5 @@
 #include "render.hpp"
+#include "latex.hpp"
 
 #include <md4c.h>
 
@@ -58,17 +59,6 @@ int char_width(char32_t cp) {
     int w = wcwidth(static_cast<wchar_t>(cp));
     return w < 0 ? 1 : w;
 #endif
-}
-
-int display_width(std::string_view s) {
-    int w = 0;
-    for (size_t i = 0; i < s.size();) {
-        if (s[i] == '\x1b') { i += esc_len(s, i); continue; }
-        char32_t cp;
-        i += decode(s, i, cp);
-        w += char_width(cp);
-    }
-    return w;
 }
 
 // styles still switched on at the end of s
@@ -159,6 +149,21 @@ struct Renderer {
     std::vector<std::vector<std::string>> rows;
     std::vector<int> aligns;
     std::vector<std::pair<std::string, size_t>> links;  // url, start in text
+    std::vector<MathSpan> math;
+
+    void add_math(std::string & dest, const MathSpan & m, bool is_code) {
+        if (is_code) {  // the dollar signs were part of some code after all
+            dest += m.source;
+        } else if (m.display && !in_table) {
+            auto lines = latex_to_unicode(m.body, true);
+            for (auto & l : lines)  // too wide to lay out: one line that can wrap
+                if (display_width(l) > avail() - 4) { lines = latex_to_unicode(m.body, false); break; }
+            if (!dest.empty() && dest.back() != '\n') dest += "\n";
+            for (auto & l : lines) dest += "    " + l + "\n";
+        } else {
+            for (auto & l : latex_to_unicode(m.body, false)) dest += l;
+        }
+    }
 
     int avail() const {
         int w = width;
@@ -441,20 +446,39 @@ int leave_span(MD_SPANTYPE type, void *, void * ud) {
 int on_text(MD_TEXTTYPE type, const MD_CHAR * s, MD_SIZE n, void * ud) {
     auto & r = *static_cast<Renderer *>(ud);
     std::string_view v(s, n);
-    if (r.in_code) {
-        r.code += v;
-    } else if (type == MD_TEXT_BR || type == MD_TEXT_SOFTBR) {
+    if (type == MD_TEXT_BR || type == MD_TEXT_SOFTBR) {
         // chat models use single newlines as real line breaks
-        r.text += r.in_table ? " " : "\n";
-    } else if (type == MD_TEXT_ENTITY) {
+        if (r.in_table) r.text += " ";
+        else if (r.text.empty() || r.text.back() != '\n') r.text += "\n";
+    } else if (type == MD_TEXT_ENTITY && !r.in_code) {
         r.text += entity(v);
     } else {
-        for (char c : v) if (static_cast<unsigned char>(c) >= 32) r.text += c;
+        std::string & dest = r.in_code ? r.code : r.text;
+        for (size_t i = 0; i < v.size();) {
+            char32_t cp;
+            size_t len = decode(v, i, cp);
+            if (cp >= MATH_MARK && cp - MATH_MARK < r.math.size())
+                r.add_math(dest, r.math[cp - MATH_MARK], r.in_code || type == MD_TEXT_CODE);
+            else if (r.in_code || static_cast<unsigned char>(v[i]) >= 32)
+                dest += v.substr(i, len);
+            i += len;
+        }
     }
     return 0;
 }
 
 }  // namespace
+
+int display_width(std::string_view s) {
+    int w = 0;
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] == '\x1b') { i += esc_len(s, i); continue; }
+        char32_t cp;
+        i += decode(s, i, cp);
+        w += char_width(cp);
+    }
+    return w;
+}
 
 std::vector<std::string> render_markdown(std::string_view markdown, int width) {
     Renderer r;
@@ -468,7 +492,8 @@ std::vector<std::string> render_markdown(std::string_view markdown, int width) {
     parser.enter_span = enter_span;
     parser.leave_span = leave_span;
     parser.text = on_text;
-    md_parse(markdown.data(), static_cast<MD_SIZE>(markdown.size()), &parser, &r);
+    std::string source = extract_math(markdown, r.math);
+    md_parse(source.data(), static_cast<MD_SIZE>(source.size()), &parser, &r);
     r.flush();
 
     // the streaming preview counts rows, so no line may be wider than the terminal
