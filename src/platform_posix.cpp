@@ -84,6 +84,9 @@ int run_pty(char ** cmd) {
     std::string input;  // typed or pasted text the child has not accepted yet
     bool stdin_open = true;
     bool typed_line = false;
+    std::string line;           // what has been typed since the last Enter
+    bool line_unsure = false;   // arrows or control keys were used
+    bool clear_pending = false;
     char buf[8192];
     while (!g_killed) {
         if (g_resized) {
@@ -97,14 +100,41 @@ int run_pty(char ** cmd) {
             {stdin_open && input.size() < 65536 ? STDIN_FILENO : -1, POLLIN, 0},
             {master, static_cast<short>(input.empty() ? POLLIN : POLLIN | POLLOUT), 0},
         };
-        if (poll(fds, 2, -1) < 0) {
+        int ready = poll(fds, 2, clear_pending ? 100 : -1);
+        if (ready < 0) {
             if (errno == EINTR) continue;
             break;
+        }
+        if (ready == 0 && clear_pending) {  // llama-cli has erased "/cls": clear and redraw
+            write_all(STDOUT_FILENO, "\x1b[H\x1b[2J\x1b[3J> ");
+            clear_pending = false;
+            continue;
         }
         if (fds[0].revents & (POLLIN | POLLHUP)) {
             ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
             if (n > 0) {
-                input.append(buf, static_cast<size_t>(n));
+                for (ssize_t k = 0; k < n; ++k) {
+                    unsigned char key = static_cast<unsigned char>(buf[k]);
+                    if (key == '\r') {
+                        if (!line_unsure && line == "/cls" && filter.reading_input()) {
+                            input.append(4, '\x7f');  // erase it instead of sending it to the model
+                            clear_pending = true;
+                        } else {
+                            input += '\r';
+                        }
+                        line.clear();
+                        line_unsure = false;
+                        continue;
+                    }
+                    if (key == 0x7f || key == 0x08) {
+                        if (!line.empty()) line.pop_back();
+                    } else if (key < 0x20) {
+                        line_unsure = true;
+                    } else {
+                        line += static_cast<char>(key);
+                    }
+                    input += static_cast<char>(key);
+                }
                 typed_line |= std::memchr(buf, '\r', static_cast<size_t>(n)) != nullptr;
             } else {
                 stdin_open = false;

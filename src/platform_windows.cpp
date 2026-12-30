@@ -1,5 +1,5 @@
-// Windows: llama-cli writes to stdout here, so a pipe captures it. The keyboard stays
-// connected to llama-cli, which uses plain line input when its output is piped.
+// Windows: llama-cli writes to stdout here, so a pipe captures it. Its input is a pipe too:
+// shellm reads each line at the prompt, handles /cls, and passes the rest on.
 #include "platform.hpp"
 #include "filter.hpp"
 
@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace platform {
 namespace {
@@ -45,6 +46,47 @@ bool is_llama_chat(const std::string & program) {
     for (char & c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
     return name == "llama-cli" || name == "llama-completion" || name == "llama";
+}
+
+// one line typed at the console; false on Ctrl+C or Ctrl+Z
+bool read_line(std::wstring & line) {
+    std::vector<wchar_t> buf(32768);
+    line.clear();
+    while (line.empty() || line.back() != L'\n') {
+        DWORD n = 0;
+        if (!ReadConsoleW(GetStdHandle(STD_INPUT_HANDLE), buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr) || n == 0)
+            return false;
+        line.append(buf.data(), n);
+    }
+    while (!line.empty() && (line.back() == L'\n' || line.back() == L'\r')) line.pop_back();
+    return line.empty() || line[0] != L'\x1a';
+}
+
+std::string to_utf8(const std::wstring & s) {
+    if (s.empty()) return "";
+    int size = static_cast<int>(s.size());
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), size, nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), size, &out[0], n, nullptr, nullptr);
+    return out;
+}
+
+// send one message to llama-cli; false when the input has ended
+bool send_message(HANDLE child, HANDLE out, bool multiline) {
+    std::wstring line;
+    for (bool more = false;;) {
+        if (!read_line(line)) return false;
+        if (!more && line == L"/cls") {
+            write_all(out, "\x1b[H\x1b[2J\x1b[3J> ");
+            continue;
+        }
+        write_all(child, to_utf8(line) + "\n");
+        // the same continuation rules as llama-cli: a trailing \ flips multiline mode, / ends it
+        more = multiline;
+        if (!line.empty() && line.back() == L'\\') more = !multiline;
+        if (!line.empty() && line.back() == L'/') more = false;
+        if (!more) return true;
+    }
 }
 
 }  // namespace
@@ -86,6 +128,11 @@ int run(char ** cmd) {
     si.cb = sizeof si;
     PROCESS_INFORMATION pi = {};
     HANDLE read_end = nullptr, write_end = nullptr;
+    HANDLE child_in = nullptr, keys = nullptr;  // two ends of llama-cli's input pipe
+    bool chat = is_llama_chat(cmd[0]);
+    bool multiline = false;
+    for (char ** a = cmd; *a; ++a)
+        if (std::string(*a) == "-mli" || std::string(*a) == "--multiline-input") multiline = true;
 
     if (interactive) {
         SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
@@ -99,7 +146,14 @@ int run(char ** cmd) {
         si.hStdOutput = write_end;
         si.hStdError = write_end;
         // colours mark where answers start, and llama-cli turns them off for a pipe
-        if (is_llama_chat(cmd[0])) {
+        if (chat) {
+            if (!CreatePipe(&child_in, &keys, &sa, 0)) {
+                std::fprintf(stderr, "shellm: cannot create a pipe (error %lu)\n", GetLastError());
+                return 1;
+            }
+            SetHandleInformation(keys, HANDLE_FLAG_INHERIT, 0);
+            si.hStdInput = child_in;
+            SetConsoleMode(in, g_in_mode | ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
             command += L" --color on";
             std::puts("shellm: starting, loading the model may take a while...");
             std::fflush(stdout);
@@ -118,6 +172,7 @@ int run(char ** cmd) {
 
     if (interactive) {
         CloseHandle(write_end);  // so that ReadFile fails once the child exits
+        if (child_in) CloseHandle(child_in);
         Filter filter;
         filter.set_external_echo();
         char buf[8192];
@@ -127,9 +182,21 @@ int run(char ** cmd) {
             terminal_size(rows, cols);
             filter.resize(rows, cols);
             write_all(out, filter.feed({buf, n}));
+            if (keys && filter.at_prompt()) {
+                DWORD waiting = 0;
+                Sleep(30);  // only read once llama-cli has nothing more to say
+                if (PeekNamedPipe(read_end, nullptr, 0, nullptr, &waiting, nullptr) && waiting == 0) {
+                    filter.input_sent();
+                    if (!send_message(keys, out, multiline)) {
+                        CloseHandle(keys);  // end of input: llama-cli exits
+                        keys = nullptr;
+                    }
+                }
+            }
         }
         write_all(out, filter.finish() + "\x1b[0m");
         CloseHandle(read_end);
+        if (keys) CloseHandle(keys);
     }
 
     DWORD code = 1;
