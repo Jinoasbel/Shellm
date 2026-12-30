@@ -51,7 +51,7 @@ int run_pty(char ** cmd) {
     int master = -1;
     pid_t pid = forkpty(&master, nullptr, &original, &ws);
     if (pid < 0) {
-        std::perror("project_x: forkpty");
+        std::perror("shellm: forkpty");
         return 1;
     }
     if (pid == 0) {
@@ -60,7 +60,7 @@ int run_pty(char ** cmd) {
         const char * term = getenv("TERM");
         if (!term || std::strcmp(term, "dumb") == 0) setenv("TERM", "xterm-256color", 1);
         execvp(cmd[0], cmd);
-        std::fprintf(stderr, "project_x: cannot run %s: %s\n", cmd[0], std::strerror(errno));
+        std::fprintf(stderr, "shellm: cannot run %s: %s\n", cmd[0], std::strerror(errno));
         _exit(127);
     }
 
@@ -130,7 +130,7 @@ int run_pty(char ** cmd) {
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     if (code == 0 && typed_line && !filter.saw_prompt()) {
-        std::fputs("project_x: nothing was rendered because no coloured prompt was seen.\n"
+        std::fputs("shellm: nothing was rendered because no coloured prompt was seen.\n"
                    "           Older llama.cpp builds need --color.\n", stderr);
     }
     return code;
@@ -158,7 +158,7 @@ int run(char ** cmd) {
     // piped or redirected: stay out of the way
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
         execvp(cmd[0], cmd);
-        std::fprintf(stderr, "project_x: cannot run %s: %s\n", cmd[0], std::strerror(errno));
+        std::fprintf(stderr, "shellm: cannot run %s: %s\n", cmd[0], std::strerror(errno));
         return 127;
     }
     return run_pty(cmd);
