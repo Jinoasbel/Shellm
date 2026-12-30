@@ -10,6 +10,9 @@ public:
     std::string feed(std::string_view bytes);  // returns what to write to the terminal
     std::string finish();                      // call when the program exits
     bool saw_prompt() const { return armed_; }
+    bool reading_input() const { return in_input_; }
+    bool at_prompt() const { return in_input_ && (tail_ == "> " || tail_ == ": "); }
+    void input_sent() { tail_.clear(); }
     void set_external_echo() { external_echo_ = true; }  // typed input bypasses feed()
 
 private:
@@ -24,6 +27,7 @@ private:
     std::string pending_;  // incomplete escape sequence or UTF-8 character
     std::string md_;       // markdown not yet committed to the screen
     std::string out_;
+    std::string tail_;  // last two characters of plain text written
     bool armed_ = false;    // user input has been seen, so answers can follow
     bool colored_ = false;  // inside a colour set by the program
     bool at_line_start_ = true;

@@ -247,12 +247,10 @@ struct Renderer {
         }
 
         std::vector<std::vector<std::vector<std::string>>> cells;
-        bool multiline = false;
         for (auto & r : rows) {
             cells.emplace_back(cols);
             for (size_t c = 0; c < r.size(); ++c) {
                 cells.back()[c] = wrap(r[c], w[c]);
-                multiline |= cells.back()[c].size() > 1;
             }
         }
 
@@ -277,7 +275,7 @@ struct Renderer {
                 }
                 emit(line);
             }
-            if (r + 1 < cells.size() && (r == 0 || multiline)) rule("├", "┼", "┤");
+            if (r + 1 < cells.size()) rule("├", "┼", "┤");
         }
         rule("└", "┴", "┘");
     }

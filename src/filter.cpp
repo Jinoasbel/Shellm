@@ -121,6 +121,8 @@ void Filter::text(std::string_view s) {
     } else {
         out_ += s;
         at_line_start_ = s.back() == '\n' || s.back() == '\r';
+        tail_ += s.substr(s.size() > 2 ? s.size() - 2 : 0);
+        if (tail_.size() > 2) tail_.erase(0, tail_.size() - 2);
     }
 }
 
@@ -164,6 +166,7 @@ void Filter::emit_block(const std::string & markdown) {
     else for (size_t i = 0; i < markdown.size() && markdown[i] == '\n'; ++i) out_ += "\r\n";
     for (auto & l : lines) out_ += l + "\r\n";
     wrote_block_ = true;
+    tail_.clear();
 }
 
 void Filter::update() {
@@ -212,6 +215,7 @@ void Filter::end_segment() {
         if (!prompt.empty()) {
             out_ += prompt;
             at_line_start_ = false;
+            tail_ = prompt;
         }
         md_.clear();
     }
