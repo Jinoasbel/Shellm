@@ -61,3 +61,33 @@ writes to the terminal device directly. On Windows it writes to stdout, so a pip
 - Some emoji and complex scripts have terminal-dependent widths, which can misalign tables.
 - Resizing the window while an answer streams can leave a few stray lines.
 - When input or output is piped, `project_x` runs the command unchanged.
+
+---
+## format and add these contents
+project_x sits between llama-cli and your screen, and has to do three things.
+
+1. Capture the output. Normally you'd pipe one program into another (llama-cli | renderer). On Linux and macOS that fails, because llama-cli writes its chat text to /dev/tty, which means "the terminal itself", and so skips the pipe. So project_x creates a pseudo-terminal, a fake terminal with two ends. llama-cli thinks it has a real one, while project_x holds the other end. ssh and tmux use the same trick.
+
+Linux/macOS:   keyboard → project_x → pseudo-terminal → llama-cli
+               screen   ← project_x ← pseudo-terminal ← llama-cli
+
+Windows:       keyboard ─────────────────────────────→ llama-cli
+               screen   ← project_x ← pipe ←────────── llama-cli
+
+Windows is simpler because llama-cli writes to ordinary output there, which a pipe can catch.
+
+2. Find the answers. Terminals change colour when a program sends invisible codes, written here as ESC[...m. The stream from llama-cli looks roughly like this:
+
+ESC[32m  > what is a pointer?     green: your input, left as is
+ESC[0m   A **pointer** is ...     reset: the answer, rendered
+ESC[35m  [ Prompt: ... t/s ]      magenta: timings, left as is
+ESC[0m
+ESC[32m  >                        green: your next turn
+
+Looking for > alone wouldn't work, since an answer can contain > as a markdown quote.
+
+3. Draw while it streams. An answer arrives a few characters at a time. If only this is **imp has arrived, the bold isn't closed yet, so the asterisks show for a moment. When ortant** arrives, project_x moves the cursor up, erases that unfinished block and draws it again, now in bold.
+
+A blank line or a closing code fence usually means a block is finished, so it's printed for the last time. Redrawing the whole answer each time would be simpler, but lines that have scrolled off the screen can't be erased, so you'd get duplicates.
+
+The weak point is step 2: it depends on how llama-cli currently colours things, so a future llama.cpp update could break it.
