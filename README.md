@@ -12,7 +12,7 @@ Existing Markdown viewers generally require saving responses as `.md` files befo
 
 **Shellm addresses this gap by rendering Markdown directly inside the terminal as the LLM generates its response.**
 
-## V 0.1
+## V 0.1.1
 
 Shellm acts as a wrapper around `llama-cli`, intercepting its output and rendering Markdown directly in the terminal on every turn of an interactive conversation.
 
