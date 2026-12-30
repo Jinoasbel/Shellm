@@ -1,5 +1,7 @@
 # Shellm (Shell + LLM)
 
+![GitHub release](https://img.shields.io/github/v/release/Jinoasbel/shellm)
+
 **Render Markdown directly in your terminal while interacting with local LLMs.**
 
 ## The Problem
