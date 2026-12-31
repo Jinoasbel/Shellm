@@ -489,6 +489,59 @@ int on_text(MD_TEXTTYPE type, const MD_CHAR * s, MD_SIZE n, void * ud) {
     return 0;
 }
 
+// md4c only sees a table whose header starts a new block, and takes every line after it as a
+// row. Chat models often leave out those blank lines, so put them back.
+std::string separate_tables(const std::string & md) {
+    struct Line {
+        std::string full, quote, body;  // body: without quote markers and indentation
+    };
+    std::vector<Line> lines;
+    for (size_t pos = 0; pos < md.size();) {
+        size_t end = std::min(md.find('\n', pos), md.size() - 1) + 1;
+        Line line;
+        line.full = md.substr(pos, end - pos);
+        size_t start = 0;
+        while (start < line.full.size() && std::string(" \t>").find(line.full[start]) != std::string::npos) ++start;
+        size_t marker = line.full.substr(0, start).rfind('>');
+        if (marker != std::string::npos) line.quote = line.full.substr(0, marker + 1);
+        line.body = line.full.substr(start);
+        while (!line.body.empty() && (line.body.back() == '\n' || line.body.back() == '\r')) line.body.pop_back();
+        lines.push_back(line);
+        pos = end;
+    }
+    auto delimiter = [](const std::string & s) {  // the |---|:---:| row under a header
+        return s.find_first_not_of("|:- \t") == std::string::npos && s.find('|') != std::string::npos &&
+               s.find('-') != std::string::npos;
+    };
+
+    std::string out, fence;
+    bool in_table = false;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const Line & line = lines[i];
+        bool marks_fence = line.body.compare(0, 3, "```") == 0 || line.body.compare(0, 3, "~~~") == 0;
+        if (!fence.empty()) {  // code is left exactly as it is
+            if (line.body.compare(0, 3, fence) == 0) fence.clear();
+        } else if (in_table) {
+            if (line.body.empty()) {
+                in_table = false;
+            } else if (marks_fence || line.body.find('|') == std::string::npos) {
+                out += line.quote + "\n";
+                in_table = false;
+                if (marks_fence) fence = line.body.substr(0, 3);
+            }
+        } else if (marks_fence) {
+            fence = line.body.substr(0, 3);
+        } else if (i + 1 < lines.size() && line.body.find('|') != std::string::npos && delimiter(lines[i + 1].body)) {
+            if (i > 0 && !lines[i - 1].body.empty()) out += line.quote + "\n";
+            out += line.full + lines[++i].full;
+            in_table = true;
+            continue;
+        }
+        out += line.full;
+    }
+    return out;
+}
+
 }  // namespace
 
 int display_width(std::string_view s) {
@@ -514,7 +567,7 @@ std::vector<std::string> render_markdown(std::string_view markdown, int width) {
     parser.enter_span = enter_span;
     parser.leave_span = leave_span;
     parser.text = on_text;
-    std::string source = extract_math(markdown, r.math);
+    std::string source = separate_tables(extract_math(markdown, r.math));
     md_parse(source.data(), static_cast<MD_SIZE>(source.size()), &parser, &r);
     r.flush();
 
