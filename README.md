@@ -1,13 +1,18 @@
-# Shellm (Shell + LLM)
+<h1 align="center">shellm</h1>
 
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
-![C++](https://img.shields.io/badge/C%2B%2B-17-blue)
-![CMake](https://img.shields.io/badge)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
-![GitHub release](https://img.shields.io/github/v/release/Jinoasbel/shellm)
+<h2 align="center" style="word-spacing: 5px; letter-spacing: 5px">Shell + LLM</h2>
 
-**Render Markdown directly in your terminal while interacting with local LLMs.**
+<h3 align="center" style="font-style: italic;">Render Markdown directly in your terminal while interacting with local LLMs.</h3>
+
+---
+
+<p align="left">
+  <img src="https://img.shields.io/badge/Shellm-9a1ec7">
+  <img src="https://img.shields.io/badge/C%2B%2B-17-blue">
+  <img src="https://img.shields.io/badge/license-MIT-green">
+  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-126967">
+</p>
+
 
 ## The Problem
 
@@ -17,11 +22,24 @@ However, there is a usability problem: LLMs predominantly generate structured re
 
 Existing Markdown viewers generally require saving responses as `.md` files before rendering them. This becomes particularly inconvenient during interactive conversations, where responses are generated continuously rather than stored as individual files.
 
+
+<p align="center">
+<video src="https://youtu.be/jU_xg1LgRw8" width="100%" controls></video>
+</p>
+
 **Shellm addresses this gap by rendering Markdown directly inside the terminal as the LLM generates its response.**
 
-## V 0.1.1
+## V 0.2.0
 
 Shellm acts as a wrapper around `llama-cli`, intercepting its output and rendering Markdown directly in the terminal on every turn of an interactive conversation.
+
+### Support for Math
+<p align="center">
+  <img src="res/SC1.png">
+</p>
+<p>
+  <img src="res/SC2.png">
+</p>
 
 ## Usage
 
