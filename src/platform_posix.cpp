@@ -18,12 +18,11 @@
 #endif
 
 #include <cerrno>
-#include <clocale>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <cwchar>
 #include <string>
+#include <vector>
 
 namespace platform {
 namespace {
@@ -42,7 +41,7 @@ void write_all(int fd, const std::string & s) {
     }
 }
 
-int run_pty(char ** cmd) {
+int run_pty(char ** cmd, bool show_thinking) {
     termios original = {};
     winsize ws = {};
     tcgetattr(STDIN_FILENO, &original);
@@ -79,6 +78,7 @@ int run_pty(char ** cmd) {
     fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
 
     Filter filter;
+    filter.set_show_thinking(show_thinking);
     filter.resize(ws.ws_row ? ws.ws_row : 24, ws.ws_col ? ws.ws_col : 80);
 
     std::string input;  // typed or pasted text the child has not accepted yet
@@ -100,12 +100,16 @@ int run_pty(char ** cmd) {
             {stdin_open && input.size() < 65536 ? STDIN_FILENO : -1, POLLIN, 0},
             {master, static_cast<short>(input.empty() ? POLLIN : POLLIN | POLLOUT), 0},
         };
-        int ready = poll(fds, 2, clear_pending ? 100 : -1);
+        int ready = poll(fds, 2, clear_pending || filter.thinking() ? 100 : -1);
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (ready == 0 && clear_pending) {  // llama-cli has erased "/cls": clear and redraw
+        if (ready == 0 && !clear_pending) {  // nothing new: keep the spinner turning
+            write_all(STDOUT_FILENO, filter.tick());
+            continue;
+        }
+        if (ready == 0) {  // llama-cli has erased "/cls": clear and redraw
             write_all(STDOUT_FILENO, "\x1b[H\x1b[2J\x1b[3J> ");
             clear_pending = false;
             continue;
@@ -168,13 +172,19 @@ int run_pty(char ** cmd) {
 
 }  // namespace
 
-void setup() {
-    // wcwidth() needs a UTF-8 locale to measure non-ASCII text
-    setlocale(LC_CTYPE, "");
-    if (wcwidth(L'\u00e9') < 0 && !setlocale(LC_CTYPE, "C.UTF-8")) setlocale(LC_CTYPE, "en_US.UTF-8");
-}
-
+void setup() {}
 void restore() {}
+
+std::vector<std::string> arguments(int argc, char ** argv) { return {argv, argv + argc}; }
+
+std::filesystem::path config_file() {
+    if (const char * file = std::getenv("SHELLM_CONFIG")) return file;
+    const char * xdg = std::getenv("XDG_CONFIG_HOME");
+    const char * home = std::getenv("HOME");
+    std::filesystem::path base = xdg && *xdg ? std::filesystem::path(xdg)
+                                             : std::filesystem::path(home ? home : ".") / ".config";
+    return base / "shellm" / "config.bin";
+}
 
 bool terminal_size(int & rows, int & cols) {
     winsize ws = {};
@@ -184,14 +194,17 @@ bool terminal_size(int & rows, int & cols) {
     return true;
 }
 
-int run(char ** cmd) {
+int run(const Launch & launch) {
+    std::vector<char *> cmd;
+    for (auto & arg : launch.command) cmd.push_back(const_cast<char *>(arg.c_str()));
+    cmd.push_back(nullptr);
     // piped or redirected: stay out of the way
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
-        execvp(cmd[0], cmd);
+        execvp(cmd[0], cmd.data());
         std::fprintf(stderr, "shellm: cannot run %s: %s\n", cmd[0], std::strerror(errno));
         return 127;
     }
-    return run_pty(cmd);
+    return run_pty(cmd.data(), launch.show_thinking);
 }
 
 }  // namespace platform

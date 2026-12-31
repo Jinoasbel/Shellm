@@ -100,6 +100,7 @@ std::string Filter::feed(std::string_view bytes) {
     }
     pending_ += tail;
     if (armed_ && !colored_) update();
+    out_ += tick();
 
     std::string out;
     out.swap(out_);
@@ -108,6 +109,8 @@ std::string Filter::feed(std::string_view bytes) {
 
 std::string Filter::finish() {
     end_segment();
+    if (hidden_) out_ += "\r\x1b[K";
+    hidden_ = false;
     out_ += pending_;
     pending_.clear();
     std::string out;
@@ -115,9 +118,21 @@ std::string Filter::finish() {
     return out;
 }
 
+std::string Filter::tick() {
+    auto now = std::chrono::steady_clock::now();
+    if (!hidden_ || now - drawn_ < std::chrono::milliseconds(100)) return "";
+    drawn_ = now;
+    return std::string("\r\x1b[2mthinking ") + "|/-\\"[frame_++ % 4] + "\x1b[0m";
+}
+
 void Filter::text(std::string_view s) {
+    if (hidden_) return;
     if (armed_ && !colored_) {
-        for (char c : s) if (c != '\r') md_ += c;
+        for (char c : s) {
+            if (c == '\r' || (trim_ && c == '\n')) continue;
+            md_ += c;
+            trim_ = false;
+        }
     } else {
         out_ += s;
         at_line_start_ = s.back() == '\n' || s.back() == '\r';
@@ -129,6 +144,23 @@ void Filter::text(std::string_view s) {
 void Filter::escape(std::string_view seq) {
     if (seq.size() >= 3 && seq[1] == '[' && seq.back() == 'm') {
         std::string_view p = seq.substr(2, seq.size() - 3);
+        // llama-cli prints reasoning in grey (90)
+        if (p == "90" && !show_thinking_) {
+            if (!hidden_) {
+                end_segment();
+                fresh_line();
+                colored_ = hidden_ = true;
+                drawn_ = {};
+                at_line_start_ = false;
+            }
+            return;
+        }
+        if (hidden_) {  // any other colour ends it
+            hidden_ = false;
+            out_ += "\r\x1b[K";
+            at_line_start_ = true;
+            trim_ = true;
+        }
         if (p.empty() || p == "0") {
             colored_ = false;
             if (in_input_ && external_echo_) at_line_start_ = true;

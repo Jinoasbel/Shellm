@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <string>
 #include <string_view>
 
@@ -9,6 +10,9 @@ public:
     void resize(int rows, int cols) { rows_ = rows; cols_ = cols; }
     std::string feed(std::string_view bytes);  // returns what to write to the terminal
     std::string finish();                      // call when the program exits
+    void set_show_thinking(bool show) { show_thinking_ = show; }
+    bool thinking() const { return hidden_; }  // a spinner is on screen
+    std::string tick();                        // its next frame, when one is due
     bool saw_prompt() const { return armed_; }
     bool reading_input() const { return in_input_; }
     bool at_prompt() const { return in_input_ && (tail_ == "> " || tail_ == ": "); }
@@ -27,6 +31,11 @@ private:
     std::string pending_;  // incomplete escape sequence or UTF-8 character
     std::string md_;       // markdown not yet committed to the screen
     std::string out_;
+    bool show_thinking_ = true;
+    bool hidden_ = false;
+    bool trim_ = false;  // drop blank lines that followed hidden thinking
+    int frame_ = 0;
+    std::chrono::steady_clock::time_point drawn_;
     std::string tail_;  // last two characters of plain text written
     bool armed_ = false;    // user input has been seen, so answers can follow
     bool colored_ = false;  // inside a colour set by the program

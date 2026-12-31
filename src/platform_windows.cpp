@@ -4,6 +4,7 @@
 #include "filter.hpp"
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <cctype>
 #include <cstdio>
@@ -28,17 +29,39 @@ void write_all(HANDLE handle, const std::string & s) {
     }
 }
 
-// our command line without "shellm", so the user's quoting and Unicode survive
-std::wstring child_command_line() {
+// our command line minus its first words, so the user's quoting and Unicode survive
+std::wstring after_words(int count) {
     const wchar_t * p = GetCommandLineW();
-    if (*p == L'"') {
-        for (++p; *p && *p != L'"'; ++p) {}
-        if (*p) ++p;
-    } else {
-        while (*p && *p != L' ' && *p != L'\t') ++p;
+    while (count-- > 0) {
+        for (bool quoted = false; *p && (quoted || (*p != L' ' && *p != L'\t')); ++p)
+            if (*p == L'"') quoted = !quoted;
+        while (*p == L' ' || *p == L'\t') ++p;
     }
-    while (*p == L' ' || *p == L'\t') ++p;
     return p;
+}
+
+std::string to_utf8(const std::wstring & s) {
+    if (s.empty()) return "";
+    int size = static_cast<int>(s.size());
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), size, nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), size, &out[0], n, nullptr, nullptr);
+    return out;
+}
+
+std::wstring to_wide(const std::string & s) {
+    if (s.empty()) return L"";
+    int size = static_cast<int>(s.size());
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), size, nullptr, 0);
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), size, &out[0], n);
+    return out;
+}
+
+std::wstring environment(const wchar_t * name) {
+    std::vector<wchar_t> buf(32768);
+    DWORD n = GetEnvironmentVariableW(name, buf.data(), static_cast<DWORD>(buf.size()));
+    return std::wstring(buf.data(), n < buf.size() ? n : 0);
 }
 
 bool is_llama_chat(const std::string & program) {
@@ -60,15 +83,6 @@ bool read_line(std::wstring & line) {
     }
     while (!line.empty() && (line.back() == L'\n' || line.back() == L'\r')) line.pop_back();
     return line.empty() || line[0] != L'\x1a';
-}
-
-std::string to_utf8(const std::wstring & s) {
-    if (s.empty()) return "";
-    int size = static_cast<int>(s.size());
-    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), size, nullptr, 0, nullptr, nullptr);
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, s.data(), size, &out[0], n, nullptr, nullptr);
-    return out;
 }
 
 // send one message to llama-cli; false when the input has ended
@@ -110,6 +124,22 @@ void restore() {
     }
 }
 
+std::vector<std::string> arguments(int, char **) {
+    int count = 0;
+    wchar_t ** wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    std::vector<std::string> out;
+    for (int i = 0; wide && i < count; ++i) out.push_back(to_utf8(wide[i]));
+    if (wide) LocalFree(wide);
+    return out;
+}
+
+std::filesystem::path config_file() {
+    std::wstring file = environment(L"SHELLM_CONFIG");
+    if (!file.empty()) return file;
+    std::wstring base = environment(L"APPDATA");
+    return std::filesystem::path(base.empty() ? L"." : base) / "shellm" / "config.bin";
+}
+
 bool terminal_size(int & rows, int & cols) {
     CONSOLE_SCREEN_BUFFER_INFO info;
     if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) return false;
@@ -118,21 +148,23 @@ bool terminal_size(int & rows, int & cols) {
     return true;
 }
 
-int run(char ** cmd) {
+int run(const Launch & launch) {
+    const std::string & program = launch.command.front();
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     bool interactive = g_in_console && g_out_console;  // otherwise stay out of the way
 
-    std::wstring command = child_command_line();
+    std::wstring command = after_words(1 + launch.own_options);
+    if (launch.default_runtime) command = L"\"" + to_wide(program) + L"\" " + command;
     STARTUPINFOW si = {};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi = {};
     HANDLE read_end = nullptr, write_end = nullptr;
     HANDLE child_in = nullptr, keys = nullptr;  // two ends of llama-cli's input pipe
-    bool chat = is_llama_chat(cmd[0]);
+    bool chat = is_llama_chat(program);
     bool multiline = false;
-    for (char ** a = cmd; *a; ++a)
-        if (std::string(*a) == "-mli" || std::string(*a) == "--multiline-input") multiline = true;
+    for (auto & arg : launch.command)
+        if (arg == "-mli" || arg == "--multiline-input") multiline = true;
 
     if (interactive) {
         SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
@@ -161,7 +193,7 @@ int run(char ** cmd) {
     }
 
     if (!CreateProcessW(nullptr, &command[0], nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
-        std::fprintf(stderr, "shellm: cannot run %s (error %lu)\n", cmd[0], GetLastError());
+        std::fprintf(stderr, "shellm: cannot run %s (error %lu)\n", program.c_str(), GetLastError());
         if (interactive) {
             CloseHandle(read_end);
             CloseHandle(write_end);
@@ -175,9 +207,20 @@ int run(char ** cmd) {
         if (child_in) CloseHandle(child_in);
         Filter filter;
         filter.set_external_echo();
+        filter.set_show_thinking(launch.show_thinking);
         char buf[8192];
         DWORD n = 0;
-        while (ReadFile(read_end, buf, sizeof buf, &n, nullptr)) {
+        for (;;) {
+            if (filter.thinking()) {  // do not block, so the spinner keeps turning
+                DWORD waiting = 0;
+                if (!PeekNamedPipe(read_end, nullptr, 0, nullptr, &waiting, nullptr)) break;
+                if (waiting == 0) {
+                    write_all(out, filter.tick());
+                    Sleep(50);
+                    continue;
+                }
+            }
+            if (!ReadFile(read_end, buf, sizeof buf, &n, nullptr)) break;
             int rows = 24, cols = 80;
             terminal_size(rows, cols);
             filter.resize(rows, cols);

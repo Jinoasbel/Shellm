@@ -1,13 +1,11 @@
 #include "render.hpp"
 #include "latex.hpp"
+#include "width_table.hpp"
 
 #include <md4c.h>
 
 #include <algorithm>
 #include <cstdlib>
-#ifndef _WIN32
-#include <cwchar>
-#endif
 
 namespace {
 
@@ -38,27 +36,43 @@ size_t decode(std::string_view s, size_t i, char32_t & cp) {
     return n;
 }
 
+template <size_t N>
+bool listed(char32_t cp, const char32_t (&ranges)[N][2]) {
+    auto * end = ranges + N;
+    auto * it = std::lower_bound(ranges, end, cp, [](const char32_t (&r)[2], char32_t c) { return r[1] < c; });
+    return it != end && cp >= (*it)[0];
+}
+
 int char_width(char32_t cp) {
-#ifdef _WIN32
-    // no wcwidth() here: the common zero-width and double-width ranges
-    static const char32_t zero[][2] = {
-        {0x0300, 0x036F}, {0x0591, 0x05C7}, {0x064B, 0x065F}, {0x0901, 0x0902}, {0x093C, 0x093C},
-        {0x0941, 0x0948}, {0x094D, 0x094D}, {0x0BC0, 0x0BC0}, {0x0BCD, 0x0BCD}, {0x0E31, 0x0E31},
-        {0x0E34, 0x0E3A}, {0x0E47, 0x0E4E}, {0x200B, 0x200F}, {0x20D0, 0x20FF}, {0xFE00, 0xFE0F},
-        {0xFE20, 0xFE2F}, {0x1F3FB, 0x1F3FF}};
-    static const char32_t wide[][2] = {
-        {0x1100, 0x115F}, {0x231A, 0x231B}, {0x23E9, 0x23EC}, {0x2614, 0x2615}, {0x26A1, 0x26A1},
-        {0x2705, 0x2705}, {0x2728, 0x2728}, {0x274C, 0x274C}, {0x2753, 0x2757}, {0x2B50, 0x2B55},
-        {0x2E80, 0x303E}, {0x3041, 0x33FF}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xA000, 0xA4CF},
-        {0xAC00, 0xD7A3}, {0xF900, 0xFAFF}, {0xFE30, 0xFE4F}, {0xFF00, 0xFF60}, {0xFFE0, 0xFFE6},
-        {0x1F300, 0x1F64F}, {0x1F680, 0x1F6FF}, {0x1F900, 0x1F9FF}, {0x20000, 0x3FFFD}};
-    for (auto & r : zero) if (cp >= r[0] && cp <= r[1]) return 0;
-    for (auto & r : wide) if (cp >= r[0] && cp <= r[1]) return 2;
-    return 1;
-#else
-    int w = wcwidth(static_cast<wchar_t>(cp));
-    return w < 0 ? 1 : w;
-#endif
+    if (cp < 0x300) return 1;
+    return listed(cp, ZERO_RANGES) ? 0 : listed(cp, WIDE_RANGES) ? 2 : 1;
+}
+
+// The next on-screen character at s[i]: its length in bytes and its width. Emoji built
+// from several code points (scientist, red heart, flags, skin tones) count as one.
+size_t cluster(std::string_view s, size_t i, int & width) {
+    char32_t base;
+    size_t len = decode(s, i, base);
+    width = char_width(base);
+    bool half_flag = base >= 0x1F1E6 && base <= 0x1F1FF;
+    while (i + len < s.size()) {
+        char32_t next;
+        size_t n = decode(s, i + len, next);
+        if (next < 0x80) break;
+        if (next == 0x200D && base >= 0x2000 && i + len + n < s.size()) {  // joiner: the next one adds nothing
+            char32_t joined;
+            n += decode(s, i + len + n, joined);
+        } else if (next == 0xFE0F) {  // "show as emoji" takes two columns
+            width = 2;
+        } else if (half_flag && next >= 0x1F1E6 && next <= 0x1F1FF) {
+            width = 2;
+            half_flag = false;
+        } else if (!(width == 2 && next >= 0x1F3FB && next <= 0x1F3FF) && char_width(next) != 0) {
+            break;
+        }
+        len += n;
+    }
+    return len;
 }
 
 // styles still switched on at the end of s
@@ -67,7 +81,7 @@ std::string active_style(std::string_view s) {
     for (size_t i = 0; i < s.size(); ++i) {
         if (s[i] != '\x1b') continue;
         std::string seq(s.substr(i, esc_len(s, i)));
-        if (seq == RESET) style.clear(); else style += seq;
+        if (seq == RESET) style.clear(); else if (seq.back() == 'm') style += seq;
         i += seq.size() - 1;
     }
     return style;
@@ -101,9 +115,8 @@ std::vector<std::string> wrap(std::string_view s, int width) {
             continue;
         }
         if (s[i] == '\n') { brk(cur.size(), cur.size()); ++i; continue; }
-        char32_t cp;
-        size_t n = decode(s, i, cp);
-        int cw = char_width(cp);
+        int cw;
+        size_t n = cluster(s, i, cw);
         if (w + cw > width && w > 0) {
             if (s[i] == ' ') { brk(cur.size(), cur.size()); i += n; continue; }
             if (space != std::string::npos) brk(space, space + 1);
@@ -254,6 +267,12 @@ struct Renderer {
             }
         }
 
+        int margin = 0;
+        for (auto & p : prefixes) margin += display_width(p.rest);
+        total = 0;
+        for (int x : w) total += x + 3;
+        bool fits = total + 1 <= avail();
+
         auto rule = [&](const char * left, const char * mid, const char * right) {
             std::string s = left;
             for (size_t c = 0; c < cols; ++c) s += repeat("─", w[c] + 2) + (c + 1 < cols ? mid : right);
@@ -265,13 +284,18 @@ struct Renderer {
             for (auto & cell : cells[r]) height = std::max(height, cell.size());
             for (size_t k = 0; k < height; ++k) {
                 std::string line = dim("│");
+                int border = margin + 1;  // screen column of the latest border
                 for (size_t c = 0; c < cols; ++c) {
                     std::string s = k < cells[r][c].size() ? cells[r][c][k] : "";
                     int pad = std::max(0, w[c] - display_width(s));
                     int align = c < aligns.size() ? aligns[c] : 0;
                     int left = align == MD_ALIGN_RIGHT ? pad : align == MD_ALIGN_CENTER ? pad / 2 : 0;
                     if (r == 0) s = "\x1b[1m" + s + RESET;
-                    line += " " + std::string(left, ' ') + s + std::string(pad - left, ' ') + " " + dim("│");
+                    line += " " + std::string(left, ' ') + s + std::string(pad - left, ' ') + " ";
+                    // jump there, so that a terminal that draws an emoji wider or narrower cannot shift it
+                    border += w[c] + 3;
+                    if (fits) line += "\x1b[" + std::to_string(border) + "G";
+                    line += dim("│");
                 }
                 emit(line);
             }
@@ -465,15 +489,68 @@ int on_text(MD_TEXTTYPE type, const MD_CHAR * s, MD_SIZE n, void * ud) {
     return 0;
 }
 
+// md4c only sees a table whose header starts a new block, and takes every line after it as a
+// row. Chat models often leave out those blank lines, so put them back.
+std::string separate_tables(const std::string & md) {
+    struct Line {
+        std::string full, quote, body;  // body: without quote markers and indentation
+    };
+    std::vector<Line> lines;
+    for (size_t pos = 0; pos < md.size();) {
+        size_t end = std::min(md.find('\n', pos), md.size() - 1) + 1;
+        Line line;
+        line.full = md.substr(pos, end - pos);
+        size_t start = 0;
+        while (start < line.full.size() && std::string(" \t>").find(line.full[start]) != std::string::npos) ++start;
+        size_t marker = line.full.substr(0, start).rfind('>');
+        if (marker != std::string::npos) line.quote = line.full.substr(0, marker + 1);
+        line.body = line.full.substr(start);
+        while (!line.body.empty() && (line.body.back() == '\n' || line.body.back() == '\r')) line.body.pop_back();
+        lines.push_back(line);
+        pos = end;
+    }
+    auto delimiter = [](const std::string & s) {  // the |---|:---:| row under a header
+        return s.find_first_not_of("|:- \t") == std::string::npos && s.find('|') != std::string::npos &&
+               s.find('-') != std::string::npos;
+    };
+
+    std::string out, fence;
+    bool in_table = false;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const Line & line = lines[i];
+        bool marks_fence = line.body.compare(0, 3, "```") == 0 || line.body.compare(0, 3, "~~~") == 0;
+        if (!fence.empty()) {  // code is left exactly as it is
+            if (line.body.compare(0, 3, fence) == 0) fence.clear();
+        } else if (in_table) {
+            if (line.body.empty()) {
+                in_table = false;
+            } else if (marks_fence || line.body.find('|') == std::string::npos) {
+                out += line.quote + "\n";
+                in_table = false;
+                if (marks_fence) fence = line.body.substr(0, 3);
+            }
+        } else if (marks_fence) {
+            fence = line.body.substr(0, 3);
+        } else if (i + 1 < lines.size() && line.body.find('|') != std::string::npos && delimiter(lines[i + 1].body)) {
+            if (i > 0 && !lines[i - 1].body.empty()) out += line.quote + "\n";
+            out += line.full + lines[++i].full;
+            in_table = true;
+            continue;
+        }
+        out += line.full;
+    }
+    return out;
+}
+
 }  // namespace
 
 int display_width(std::string_view s) {
     int w = 0;
     for (size_t i = 0; i < s.size();) {
         if (s[i] == '\x1b') { i += esc_len(s, i); continue; }
-        char32_t cp;
-        i += decode(s, i, cp);
-        w += char_width(cp);
+        int cw;
+        i += cluster(s, i, cw);
+        w += cw;
     }
     return w;
 }
@@ -490,7 +567,7 @@ std::vector<std::string> render_markdown(std::string_view markdown, int width) {
     parser.enter_span = enter_span;
     parser.leave_span = leave_span;
     parser.text = on_text;
-    std::string source = extract_math(markdown, r.math);
+    std::string source = separate_tables(extract_math(markdown, r.math));
     md_parse(source.data(), static_cast<MD_SIZE>(source.size()), &parser, &r);
     r.flush();
 
