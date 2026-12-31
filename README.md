@@ -14,6 +14,10 @@
 </p>
 
 
+
+https://github.com/user-attachments/assets/4b2d9f64-619f-46fa-b35c-e03ce37a7ebe
+
+
 ## The Problem
 
 Local LLMs have become increasingly capable, and inference engines such as [llama.cpp](https://github.com/ggml-org/llama.cpp) make running them locally more accessible than ever, with relatively low system resource requirements.
