@@ -34,6 +34,12 @@ Existing Markdown viewers generally require saving responses as `.md` files befo
 - **Standalone Markdown Rendering:** Render existing `.md` files directly.
 - **Cross-Platform:** Supports Windows, Linux and macOS.
 
+<p align="center">
+  <img src="res/SC1.png" style="width: 85%">
+</p>
+
+<p align="center"><img src="res/SC2.png" style="width: 85%"></p>
+
 ## Usage
 
 Shellm acts as a wrapper around `llama-cli`, intercepting its output and rendering Markdown directly in the terminal.
