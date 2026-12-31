@@ -27,10 +27,6 @@ However, there is a usability problem: LLMs predominantly generate structured re
 Existing Markdown viewers generally require saving responses as `.md` files before rendering them. This becomes particularly inconvenient during interactive conversations, where responses are generated continuously rather than stored as individual files.
 
 
-<p align="center">
-<video src="https://youtu.be/jU_xg1LgRw8" width="100%" controls></video>
-</p>
-
 **Shellm addresses this gap by rendering Markdown directly inside the terminal as the LLM generates its response.**
 
 ## V 0.2.0
