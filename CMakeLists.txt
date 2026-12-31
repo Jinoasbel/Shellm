@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)  # SOURCE_SUBDIR below needs 3.18
-project(shellm VERSION 0.2.0 LANGUAGES C CXX)
+project(shellm VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,7 +29,7 @@ else()
   set(PX_PLATFORM src/platform_posix.cpp)
 endif()
 
-add_executable(shellm src/main.cpp src/filter.cpp src/render.cpp src/latex.cpp ${PX_PLATFORM})
+add_executable(shellm src/main.cpp src/filter.cpp src/render.cpp src/latex.cpp src/config.cpp ${PX_PLATFORM})
 
 target_compile_definitions(shellm PRIVATE PX_VERSION="${PROJECT_VERSION}")
 target_link_libraries(shellm PRIVATE md4c)
