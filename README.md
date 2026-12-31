@@ -2,7 +2,7 @@
 
 <h2 align="center" style="word-spacing: 5px; letter-spacing: 5px">Shell + LLM</h2>
 
-<h3 align="center" style="font-style: italic;">Render Markdown directly in your terminal while interacting with local LLMs.</h3>
+<h3 align="center"><i>Render Markdown directly in your terminal while interacting with local LLMs.</i></h3>
 
 ---
 
@@ -13,10 +13,7 @@
   <img src="https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-126967">
 </p>
 
-
-
 https://github.com/user-attachments/assets/4b2d9f64-619f-46fa-b35c-e03ce37a7ebe
-
 
 ## The Problem
 
@@ -26,22 +23,20 @@ However, there is a usability problem: LLMs predominantly generate structured re
 
 Existing Markdown viewers generally require saving responses as `.md` files before rendering them. This becomes particularly inconvenient during interactive conversations, where responses are generated continuously rather than stored as individual files.
 
-
 **Shellm addresses this gap by rendering Markdown directly inside the terminal as the LLM generates its response.**
 
-## V 0.2.0
+## Features
 
-Shellm acts as a wrapper around `llama-cli`, intercepting its output and rendering Markdown directly in the terminal on every turn of an interactive conversation.
-
-### Support for Math
-<p align="center">
-  <img src="res/SC1.png">
-</p>
-<p>
-  <img src="res/SC2.png">
-</p>
+- **Live Markdown Rendering:** Renders LLM responses progressively, on every turn of an interactive conversation.
+- **Mathematical Expressions:** Supports LaTeX-style expressions with Unicode-based rendering.
+- **Persistent Settings:** Saves runtime and display preferences between sessions.
+- **Thinking Visibility:** Choose between displaying reasoning output and a loading spinner.
+- **Standalone Markdown Rendering:** Render existing `.md` files directly.
+- **Cross-Platform:** Supports Windows, Linux and macOS.
 
 ## Usage
+
+Shellm acts as a wrapper around `llama-cli`, intercepting its output and rendering Markdown directly in the terminal.
 
 ```sh
 shellm llama-cli -m model.gguf
@@ -58,6 +53,67 @@ Shellm also supports rendering an existing Markdown file:
 ```sh
 shellm --render answer.md
 ```
+
+### Settings
+
+Settings are saved persistently, so each preference only needs to be configured once.
+
+```sh
+shellm --def_llm_runtime llama-cli
+```
+
+After configuring the runtime, you can launch it directly:
+
+```sh
+shellm -m model.gguf [llama-cli flags]
+```
+
+Control the visibility of thinking output:
+
+```sh
+shellm --show_thinking f
+```
+
+- `f` or `false`: Display a spinner instead of reasoning output.
+- `t` or `true`: Display thinking output.
+
+View the current configuration:
+
+```sh
+shellm --config
+```
+
+Settings are stored in:
+
+- **Windows:** `%APPDATA%\shellm\config.bin`
+- **Linux/macOS:** `~/.config/shellm/config.bin`
+
+Set the `SHELLM_CONFIG` environment variable to use a different configuration file.
+
+The configuration file uses a compact binary format:
+
+```text
+SHLM | Format version | Setting records
+```
+
+Each record contains a one-byte tag, a two-byte little-endian length, and its value.
+
+| Tag | Setting |
+|---|---|
+| 1 | LLM runtime |
+| 2 | Show thinking |
+
+Unknown tags are skipped when reading the configuration, allowing forward compatibility.
+
+### Chat Commands
+
+Shellm supports commands during an interactive session.
+
+| Command | Behaviour |
+|---|---|
+| `/cls` | Clears the screen and terminal scrollback without clearing the conversation history. |
+
+To clear the actual conversation history, use `llama-cli`'s own `/clear` command.
 
 ## Build
 
@@ -86,7 +142,7 @@ cmake --build build --config Release
 
 `llama-cli` must be available in your system's `PATH`, or you must provide its full executable path.
 
-### Testing without a model
+### Testing Without a Model
 
 On Linux/macOS, you can test Shellm using the included mock executable:
 
@@ -94,7 +150,7 @@ On Linux/macOS, you can test Shellm using the included mock executable:
 "./build/Release/linux x64/shellm" tests/fake-llama-cli.py
 ```
 
-### Rendering a Markdown file
+### Rendering a Markdown File
 
 ```sh
 shellm --render answer.md
@@ -123,8 +179,10 @@ Shellm supports rendering LaTeX-style mathematical expressions using Unicode cha
 
 Supported delimiters include:
 
-- Inline: `$...$` and `\(...\)`
-- Display: `$$...$$` and `\[...\]`
+| Type | Delimiters |
+|---|---|
+| Inline | `$...$` and `\(...\)` |
+| Display | `$$...$$` and `\[...\]` |
 
 Mathematical expressions are approximated using Unicode text, including:
 
@@ -172,8 +230,8 @@ Screen   ← Shellm ← Pseudo-terminal ← llama-cli
 **Windows**
 
 ```text
-Keyboard ───────────────────────────→ llama-cli
-Screen   ← Shellm ← Pipe ←────────── llama-cli
+Keyboard → Shellm → llama-cli
+Screen   ← Shellm ← Pipe ← llama-cli
 ```
 
 Windows follows a simpler approach because `llama-cli` writes its output to standard output, allowing Shellm to capture it through a regular pipe.
@@ -248,7 +306,7 @@ This approach avoids redrawing the entire response every time new text arrives. 
 - Windows Terminal is recommended.
 - When output is piped, `llama-cli` uses basic line input, so Tab completion is unavailable.
 - Shellm automatically adds `--color on` to the command, requiring a recent `llama.cpp` build.
-- Text entered while a response is still streaming may be echoed out of place.
+- Shellm reads user input and passes it to `llama-cli` one line at a time.
 
 ### Linux / macOS
 
@@ -260,10 +318,10 @@ This approach avoids redrawing the entire response every time new text arrives. 
 
 - **Colour dependency:** Rendering depends on the ANSI colour sequences currently emitted by `llama-cli`. Disabling colour output prevents Shellm from identifying the response correctly.
 - **Long blocks:** While a block is longer than the visible terminal area, only its tail is displayed until the block is completed.
-- **Mathematical rendering:** Mathematical expressions are approximated using Unicode characters. Where Unicode has no suitable raised or lowered character, textual fallbacks are used. Unsupported LaTeX commands are displayed as written.
+- **Mathematical rendering:** Mathematical expressions are approximated using Unicode characters. Where Unicode has no suitable raised or lowered character, textual fallbacks such as `^(...)` and `_(...)` are used. Unsupported LaTeX commands are displayed as written.
 - **No syntax highlighting:** Code blocks are rendered, but programming-language syntax highlighting is not currently implemented.
-- **Reasoning output:** Sections such as `[Start thinking]` are left as plain text.
-- **Character widths:** Certain emoji and complex scripts have terminal-dependent display widths, which can misalign tables.
+- **Thinking output:** `--show_thinking f` hides content marked by `llama-cli` as `[Start thinking]`. Reasoning written as ordinary text by a model cannot be detected automatically.
+- **Character widths:** Table borders are positioned by column, preventing emoji widths from shifting the borders. However, text inside cells may still appear slightly misaligned depending on how the terminal renders emoji and complex scripts.
 - **Terminal resizing:** Resizing the terminal during an answer stream may leave a few stray lines.
 - **Piped input/output:** When input or output is already piped, Shellm runs the underlying command unchanged. On Linux/macOS, add `--simple-io --color off` to capture a `-st` answer using `>`, because `llama-cli` otherwise writes directly to the terminal.
 
