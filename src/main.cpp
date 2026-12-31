@@ -19,9 +19,9 @@ const char * USAGE =
     "  shellm [settings] -m model.gguf ...     uses the default runtime\n"
     "  shellm --render [file.md]               render a saved file (or stdin)\n"
     "  shellm --config | --help | --version\n\n"
-    "settings (saved for next time):\n"
-    "  --def_llm_runtime <program>             what to run when no command is named\n"
-    "  --show_thinking <t|f>                   f hides reasoning behind a spinner\n";
+    "settings:\n"
+    "  --def_llm_runtime <program>             set default LLM inference runtime\n"
+    "  --show_thinking <t|f>                   enable/disable thinking\n";
 
 int fail(const std::string & message) {
     std::fprintf(stderr, "shellm: %s\n", message.c_str());
