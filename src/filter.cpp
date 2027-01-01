@@ -99,58 +99,76 @@ std::string Filter::feed(std::string_view bytes) {
         i = end;
     }
     pending_ += tail;
-    if (armed_ && !colored_) update();
-    out_ += tick();
+    return tick();
+}
 
-    std::string out;
-    out.swap(out_);
-    return out;
+std::string Filter::tick() {
+    if (armed_ && !colored_) update();
+    spin();
+    return take();
 }
 
 std::string Filter::finish() {
+    release_held();
     end_segment();
     if (hidden_) out_ += "\r\x1b[K";
     hidden_ = false;
     out_ += pending_;
     pending_.clear();
+    return take();
+}
+
+std::string Filter::take() {
     std::string out;
     out.swap(out_);
     return out;
 }
 
-std::string Filter::tick() {
-    auto now = std::chrono::steady_clock::now();
-    if (!hidden_ || now - drawn_ < std::chrono::milliseconds(100)) return "";
-    drawn_ = now;
-    return std::string("\r\x1b[2mthinking ") + "|/-\\"[frame_++ % 4] + "\x1b[0m";
+void Filter::spin() {
+    auto now = Clock::now();
+    if (!hidden_ || now - spun_ < std::chrono::milliseconds(100)) return;
+    spun_ = now;
+    out_ += std::string("\r\x1b[2mthinking ") + "|/-\\"[frame_++ % 4] + "\x1b[0m";
 }
 
 void Filter::text(std::string_view s) {
     if (hidden_) return;
-    if (armed_ && !colored_) {
+    if (holding_) {
+        held_ += s;
+    } else if (armed_ && !colored_) {
         for (char c : s) {
             if (c == '\r' || (trim_ && c == '\n')) continue;
             md_ += c;
             trim_ = false;
         }
     } else {
-        out_ += s;
+        if (grey_ && !config_.theme.emoji) out_ += without_emoji(s, false);
+        else out_ += s;
         at_line_start_ = s.back() == '\n' || s.back() == '\r';
         tail_ += s.substr(s.size() > 2 ? s.size() - 2 : 0);
         if (tail_.size() > 2) tail_.erase(0, tail_.size() - 2);
     }
 }
 
+void Filter::release_held() {
+    if (!holding_) return;
+    holding_ = false;
+    if (held_.find("[ Prompt:") == std::string::npos) out_ += held_;
+    held_.clear();
+}
+
 void Filter::escape(std::string_view seq) {
     if (seq.size() >= 3 && seq[1] == '[' && seq.back() == 'm') {
         std::string_view p = seq.substr(2, seq.size() - 3);
+        release_held();
+        grey_ = p == "90";
         // llama-cli prints reasoning in grey (90)
-        if (p == "90" && !show_thinking_) {
+        if (grey_ && !config_.show_thinking) {
             if (!hidden_) {
                 end_segment();
                 fresh_line();
                 colored_ = hidden_ = true;
-                drawn_ = {};
+                spun_ = {};
                 at_line_start_ = false;
             }
             return;
@@ -171,17 +189,22 @@ void Filter::escape(std::string_view seq) {
             // 32: user input (llama-cli), 33: echoed prompt (llama-completion)
             if (p == "32" || p == "33") armed_ = true;
             if (p == "32") in_input_ = true;
+            if (p == "35" && !config_.show_metrics) {  // timings come in magenta
+                holding_ = true;
+                held_ = seq;
+                return;
+            }
         }
     }
     out_ += seq;
 }
 
 void Filter::erase_preview() {
-    if (preview_rows_ == 0) return;
+    if (shown_.empty()) return;
     out_ += "\r";
-    if (preview_rows_ > 1) out_ += "\x1b[" + std::to_string(preview_rows_ - 1) + "A";
+    if (shown_.size() > 1) out_ += "\x1b[" + std::to_string(shown_.size() - 1) + "A";
     out_ += "\x1b[J";
-    preview_rows_ = 0;
+    shown_.clear();
     at_line_start_ = true;
 }
 
@@ -191,7 +214,7 @@ void Filter::fresh_line() {
 }
 
 void Filter::emit_block(const std::string & markdown) {
-    auto lines = render_markdown(markdown, cols_ - 1);
+    auto lines = render_markdown(markdown, cols_ - 1, config_.theme);
     if (lines.empty()) return;
     fresh_line();
     if (wrote_block_) out_ += "\r\n";
@@ -201,36 +224,68 @@ void Filter::emit_block(const std::string & markdown) {
     tail_.clear();
 }
 
-void Filter::update() {
-    if (blank(md_)) return;
-    out_ += "\x1b[?2026h";  // synchronised update: no flicker where supported
-    erase_preview();
+// Rewrite the preview only from the first line that changed.
+void Filter::redraw(const std::vector<std::string> & lines) {
+    if (lines.empty()) return erase_preview();
+    size_t same = 0;
+    while (same < shown_.size() && same < lines.size() && shown_[same] == lines[same]) ++same;
+    if (same == lines.size() && same == shown_.size()) return;
+    if (same == lines.size()) --same;
 
+    if (shown_.empty()) {
+        fresh_line();
+    } else if (same == shown_.size()) {
+        out_ += "\r\n";  // only new lines below
+    } else {             // the cursor is at the end of the last line shown
+        size_t up = shown_.size() - 1 - same;
+        out_ += "\r";
+        if (up > 0) out_ += "\x1b[" + std::to_string(up) + "A";
+        out_ += "\x1b[J";
+    }
+    for (size_t i = same; i < lines.size(); ++i) {
+        if (i > same) out_ += "\r\n";
+        out_ += lines[i];
+    }
+    shown_ = lines;
+    at_line_start_ = false;
+}
+
+void Filter::update() {
+    if (blank(md_)) {
+        stale_ = false;
+        return;
+    }
+    // rendering and drawing every token is wasted work: 25 frames a second look the same
+    auto now = Clock::now();
+    stale_ = now - previewed_ < std::chrono::milliseconds(40);
+    if (stale_) return;
+    previewed_ = now;
+
+    size_t before = out_.size();
+    out_ += "\x1b[?2026h";  // synchronised update: no flicker where supported
     size_t cut = commit_point(md_);
     if (cut > 0) {
+        erase_preview();
         emit_block(md_.substr(0, cut));
         md_.erase(0, cut);
     }
 
+    std::vector<std::string> lines;
     if (!blank(md_)) {
-        auto lines = render_markdown(md_, cols_ - 1);
-        if (wrote_block_) lines.insert(lines.begin(), "");
-        // only what fits on screen can be erased later, so preview the tail
+        lines = render_markdown(md_, cols_ - 1, config_.theme);
+        if (wrote_block_ && !lines.empty()) lines.insert(lines.begin(), "");
+        // only what fits on screen can be redrawn later, so preview the tail
         size_t room = static_cast<size_t>(std::max(rows_ - 1, 1));
-        size_t first = lines.size() > room ? lines.size() - room : 0;
-        fresh_line();
-        for (size_t i = first; i < lines.size(); ++i) {
-            if (i > first) out_ += "\r\n";
-            out_ += lines[i];
-        }
-        preview_rows_ = static_cast<int>(lines.size() - first);
-        at_line_start_ = preview_rows_ == 0;
+        if (lines.size() > room) lines.erase(lines.begin(), lines.end() - static_cast<std::ptrdiff_t>(room));
     }
-    out_ += "\x1b[?2026l";
+    size_t opened = out_.size();
+    redraw(lines);
+    if (cut == 0 && out_.size() == opened) out_.resize(before);  // nothing changed
+    else out_ += "\x1b[?2026l";
 }
-
 void Filter::end_segment() {
     erase_preview();
+    stale_ = false;
     if (!md_.empty()) {
         // llama-completion prints its "> " prompt before changing colour
         std::string prompt;

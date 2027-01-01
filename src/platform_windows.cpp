@@ -2,10 +2,12 @@
 // shellm reads each line at the prompt, handles /cls, and passes the rest on.
 #include "platform.hpp"
 #include "filter.hpp"
+#include "render.hpp"
 
 #include <windows.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <string>
@@ -29,15 +31,20 @@ void write_all(HANDLE handle, const std::string & s) {
     }
 }
 
-// our command line minus its first words, so the user's quoting and Unicode survive
-std::wstring after_words(int count) {
-    const wchar_t * p = GetCommandLineW();
-    while (count-- > 0) {
-        for (bool quoted = false; *p && (quoted || (*p != L' ' && *p != L'\t')); ++p)
-            if (*p == L'"') quoted = !quoted;
+// the command line split into words exactly as typed, quotes included
+std::vector<std::wstring> raw_words() {
+    std::vector<std::wstring> words;
+    for (const wchar_t * p = GetCommandLineW(); *p;) {
+        const wchar_t * start = p;
+        bool quoted = false;
+        for (size_t slashes = 0; *p && (quoted || (*p != L' ' && *p != L'\t')); ++p) {
+            if (*p == L'"' && slashes % 2 == 0) quoted = !quoted;
+            slashes = *p == L'\\' ? slashes + 1 : 0;
+        }
+        words.emplace_back(start, p);
         while (*p == L' ' || *p == L'\t') ++p;
     }
-    return p;
+    return words;
 }
 
 std::string to_utf8(const std::wstring & s) {
@@ -88,12 +95,20 @@ bool read_line(std::wstring & line) {
 // send one message to llama-cli; false when the input has ended
 bool send_message(HANDLE child, HANDLE out, bool multiline) {
     std::wstring line;
-    for (bool more = false;;) {
+    for (bool more = false, first = true;;) {
         if (!read_line(line)) return false;
         if (!more && line == L"/cls") {
             write_all(out, "\x1b[H\x1b[2J\x1b[3J> ");
             continue;
         }
+        // llama-cli takes a trailing \ or / as a key, not as text: remove it from the screen
+        if (!line.empty() && (line.back() == L'\\' || line.back() == L'/')) {
+            int rows = 24, cols = 80;
+            terminal_size(rows, cols);
+            int end = (first ? 2 : 0) + display_width(to_utf8(line));  // "> " precedes the first line
+            write_all(out, "\x1b[A\x1b[" + std::to_string((end - 1) % cols + 1) + "G\x1b[K\x1b[B\r");
+        }
+        first = false;
         write_all(child, to_utf8(line) + "\n");
         // the same continuation rules as llama-cli: a trailing \ flips multiline mode, / ends it
         more = multiline;
@@ -154,8 +169,11 @@ int run(const Launch & launch) {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     bool interactive = g_in_console && g_out_console;  // otherwise stay out of the way
 
-    std::wstring command = after_words(1 + launch.own_options);
-    if (launch.default_runtime) command = L"\"" + to_wide(program) + L"\" " + command;
+    std::wstring command = launch.default_runtime ? L"\"" + to_wide(program) + L"\"" : L"";
+    std::vector<std::wstring> words = raw_words();
+    for (size_t i = 1; i < words.size(); ++i)
+        if (std::find(launch.dropped.begin(), launch.dropped.end(), i) == launch.dropped.end())
+            command += (command.empty() ? L"" : L" ") + words[i];
     STARTUPINFOW si = {};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi = {};
@@ -207,16 +225,16 @@ int run(const Launch & launch) {
         if (child_in) CloseHandle(child_in);
         Filter filter;
         filter.set_external_echo();
-        filter.set_show_thinking(launch.show_thinking);
+        filter.configure(launch.config);
         char buf[8192];
         DWORD n = 0;
         for (;;) {
-            if (filter.thinking()) {  // do not block, so the spinner keeps turning
+            if (filter.waiting()) {  // do not block: a redraw or a spinner frame is due
                 DWORD waiting = 0;
                 if (!PeekNamedPipe(read_end, nullptr, 0, nullptr, &waiting, nullptr)) break;
                 if (waiting == 0) {
                     write_all(out, filter.tick());
-                    Sleep(50);
+                    Sleep(10);
                     continue;
                 }
             }
