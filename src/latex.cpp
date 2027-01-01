@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
-#include <sstream>
 
 namespace {
 
@@ -20,9 +19,13 @@ bool alnum(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; }
 
 std::map<std::string, std::string> pairs(const char * list) {
     std::map<std::string, std::string> m;
-    std::istringstream in(list);
-    std::string key, value;
-    while (in >> key >> value) m[key] = value;
+    auto word = [&list]() {
+        while (*list == ' ') ++list;
+        const char * start = list;
+        while (*list && *list != ' ') ++list;
+        return std::string(start, list);
+    };
+    for (std::string key = word(); !key.empty(); key = word()) m[key] = word();
     return m;
 }
 

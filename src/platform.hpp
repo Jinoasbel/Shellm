@@ -1,4 +1,6 @@
 #pragma once
+#include "config.hpp"
+
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -8,9 +10,9 @@ namespace platform {
 
 struct Launch {
     std::vector<std::string> command;  // program and arguments, UTF-8
-    int own_options = 0;               // shellm's own words ahead of the command
+    std::vector<size_t> dropped;       // positions of shellm's own words on its command line
     bool default_runtime = false;      // command[0] came from the config file
-    bool show_thinking = true;
+    Config config;
 };
 
 void setup();    // UTF-8 support for the terminal

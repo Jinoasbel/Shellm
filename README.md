@@ -1,6 +1,7 @@
 <h1 align="center">shellm</h1>
 
-<h2 align="center" style="word-spacing: 5px; letter-spacing: 5px">Shell + LLM</h2>
+<h2 align="center">Shell + LLM</h2>
+<h4 align="center">V0.4.0</h4>
 
 <h3 align="center"><i>Render Markdown directly in your terminal while interacting with local LLMs.</i></h3>
 
@@ -12,6 +13,8 @@
   <img src="https://img.shields.io/badge/license-MIT-green">
   <img src="https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-126967">
 </p>
+
+<p align="center"><img src="res/shellm.png" width=90%></p>
 
 https://github.com/user-attachments/assets/4b2d9f64-619f-46fa-b35c-e03ce37a7ebe
 
@@ -29,16 +32,24 @@ Existing Markdown viewers generally require saving responses as `.md` files befo
 
 - **Live Markdown Rendering:** Renders LLM responses progressively, on every turn of an interactive conversation.
 - **Mathematical Expressions:** Supports LaTeX-style expressions with Unicode-based rendering.
-- **Persistent Settings:** Saves runtime and display preferences between sessions.
+
+<p align="center"><img src="res/symbols.png" width=90%></p>
+
+
+- **Persistent Settings:** Saves runtime, display, and colour preferences between sessions.
+- **Customisable Colours:** Configure colours for headings, paragraphs, code, links, lists, quotes, and tables.
+
+<p align="center"><img src="res/colors.png" width=90%></p>
+
 - **Thinking Visibility:** Choose between displaying reasoning output and a loading spinner.
+- **Runtime Metrics:** Toggle inference performance information.
+- **Emoji Control:** Enable or disable emojis while preserving their meaningful symbols.
 - **Standalone Markdown Rendering:** Render existing `.md` files directly.
+- **Optimised Rendering:** Redraws only changed terminal lines at a capped refresh rate.
 - **Cross-Platform:** Supports Windows, Linux and macOS.
 
-<p align="center">
-  <img src="res/SC1.png" style="width: 85%">
-</p>
+<p align="center"><img src="res/table.png" width=90%></p>
 
-<p align="center"><img src="res/SC2.png" style="width: 85%"></p>
 
 ## Usage
 
@@ -64,6 +75,8 @@ shellm --render answer.md
 
 Settings are saved persistently, so each preference only needs to be configured once.
 
+**Runtime configuration**
+
 ```sh
 shellm --def_llm_runtime llama-cli
 ```
@@ -74,22 +87,77 @@ After configuring the runtime, you can launch it directly:
 shellm -m model.gguf [llama-cli flags]
 ```
 
-Control the visibility of thinking output:
+**Display preferences**
 
 ```sh
 shellm --show_thinking f
+shellm --show_emoji f
+shellm --show_runtime_metrics f
 ```
 
-- `f` or `false`: Display a spinner instead of reasoning output.
-- `t` or `true`: Display thinking output.
+- `--show_thinking`: Display reasoning output or show a spinner instead.
+- `--show_emoji`: Enable or disable emojis in answers.
+- `--show_runtime_metrics`: Toggle inference performance information.
 
-View the current configuration:
+Switches accept `t`, `true`, `f` or `false`.
+
+When emojis are disabled, meaningful emojis are converted into plain symbols (for example, ✅ becomes ✓ and ❌ becomes ✗). Code blocks are not modified.
+
+**Colour customisation**
 
 ```sh
+shellm --ch1 ff8800 --cp silver
+shellm --ccode 0ff --cpre default
+```
+
+Colour settings are named after HTML tags:
+
+| Option | Element |
+|---|---|
+| `--ch1` to `--ch6` | Heading levels |
+| `--cp` | Paragraph |
+| `--cb` | Bold |
+| `--ci` | Italic |
+| `--ccode` | Inline code |
+| `--cpre` | Code blocks |
+| `--ca` | Links |
+| `--cli` | List markers |
+| `--cquote` | Blockquotes |
+| `--ctable` | Tables |
+
+A colour can be specified using:
+
+- A named colour.
+- A hexadecimal value (`f80`, `ff8800`).
+- `default` to restore the terminal's default colour.
+
+**PowerShell examples**
+
+```powershell
+shellm --show_emoji f --show_runtime_metrics f
+shellm --ch1 ff8800 --cp silver --ccode 0ff
+shellm --show_colors          # every named colour, shown in itself
+shellm --show_colors 000      # preview a hex value
+```
+
+In PowerShell, leave out the `#` in hexadecimal colours or quote it (for example, `"#ff8800"`), because a bare `#` starts a comment.
+
+**Inspecting settings**
+
+```sh
+shellm --show_colors
 shellm --config
 ```
 
-Settings are stored in:
+`--show_colors` lists available named colours, while providing a hexadecimal value previews that colour.
+
+`--config` prints the current settings and the location of the configuration file.
+
+Settings may be specified before or after `llama-cli` flags.
+
+### Configuration Storage
+
+Settings are stored persistently in:
 
 - **Windows:** `%APPDATA%\shellm\config.bin`
 - **Linux/macOS:** `~/.config/shellm/config.bin`
@@ -102,14 +170,23 @@ The configuration file uses a compact binary format:
 SHLM | Format version | Setting records
 ```
 
-Each record contains a one-byte tag, a two-byte little-endian length, and its value.
+Each record contains:
+
+1. A one-byte tag.
+2. A two-byte little-endian length.
+3. The setting value.
 
 | Tag | Setting |
 |---|---|
 | 1 | LLM runtime |
 | 2 | Show thinking |
+| 3 | Show emoji |
+| 4 | Show runtime metrics |
+| 16 and above | Colour settings (RGB) |
 
 Unknown tags are skipped when reading the configuration, allowing forward compatibility.
+
+Existing configuration files remain compatible with v0.4.0.
 
 ### Chat Commands
 
@@ -117,7 +194,7 @@ Shellm supports commands during an interactive session.
 
 | Command | Behaviour |
 |---|---|
-| `/cls` | Clears the screen and terminal scrollback without clearing the conversation history. |
+| `/cls` | Clears the screen and terminal scrollback without clearing conversation history. |
 
 To clear the actual conversation history, use `llama-cli`'s own `/clear` command.
 
@@ -161,6 +238,56 @@ On Linux/macOS, you can test Shellm using the included mock executable:
 ```sh
 shellm --render answer.md
 ```
+
+## Performance Improvements (v0.4.0)
+
+Version 0.4.0 introduces significant rendering optimisations and build improvements.
+
+Previously, Shellm repeatedly redrew entire blocks while responses were streaming. This resulted in unnecessary terminal output and CPU usage.
+
+The updated implementation:
+
+- Redraws only changed lines instead of repeatedly refreshing entire blocks.
+- Caps the redraw rate to reduce unnecessary terminal updates.
+- Uses link-time optimisation (LTO) during compilation.
+- Reduces executable size while improving rendering efficiency.
+
+### Benchmark Comparison
+
+Measured on Linux unless otherwise noted.
+
+| Metric | v0.3.1 | v0.4.0 | Improvement |
+|---|---:|---:|---:|
+| CPU time (long streamed answer) | 0.40 s | 0.05 s | 87.5% less |
+| Data sent to terminal | 4.15 MB | 0.15 MB | 96.4% less |
+| Binary size | 343 KB | 252 KB | 26.5% smaller |
+| Static Windows binary (MinGW) | 3.15 MB | 1.24 MB | 60.6% smaller |
+
+### Graphical Performance Comparison
+
+The following charts compare the measured values between v0.3.1 and v0.4.0. Each metric is independently scaled.
+
+<p align="center"><img src="res/benchmark_summary.png" width=90% ></p>
+
+The performance measurements demonstrate a substantial reduction in terminal I/O and CPU consumption, alongside smaller executable sizes.
+
+**Note:** Performance was tested using `llama-cli` on Linux and MinGW builds under Wine. MSVC compilation has not yet been tested, so its performance and binary size remain unmeasured.
+
+### Updating to v0.4.0
+
+To update an existing project, replace your `src` folder and `CMakeLists.txt`, then rebuild:
+
+```sh
+cmake --build build --config Release --clean-first
+```
+
+For Linux/macOS builds:
+
+```sh
+cmake --build build --clean-first
+```
+
+If compilation with MSVC reports an error, provide the build output for troubleshooting.
 
 ## Supported Markdown Elements
 
@@ -302,7 +429,7 @@ Shellm handles this by temporarily redrawing unfinished blocks:
 
 A blank line or closing code fence generally indicates that a block has finished.
 
-This approach avoids redrawing the entire response every time new text arrives. That is important because terminal lines that have already scrolled off-screen cannot reliably be erased, which would otherwise result in duplicated output.
+**v0.4.0 rendering optimisation:** Instead of repeatedly redrawing the entire response, Shellm now redraws only changed lines at a capped refresh rate. This reduces unnecessary terminal output and CPU consumption.
 
 ## Platform-Specific Behaviour
 
@@ -313,6 +440,7 @@ This approach avoids redrawing the entire response every time new text arrives. 
 - When output is piped, `llama-cli` uses basic line input, so Tab completion is unavailable.
 - Shellm automatically adds `--color on` to the command, requiring a recent `llama.cpp` build.
 - Shellm reads user input and passes it to `llama-cli` one line at a time.
+- The trailing `\` is now removed from the screen after pressing Enter.
 
 ### Linux / macOS
 
@@ -331,7 +459,9 @@ This approach avoids redrawing the entire response every time new text arrives. 
 - **Terminal resizing:** Resizing the terminal during an answer stream may leave a few stray lines.
 - **Piped input/output:** When input or output is already piped, Shellm runs the underlying command unchanged. On Linux/macOS, add `--simple-io --color off` to capture a `-st` answer using `>`, because `llama-cli` otherwise writes directly to the terminal.
 
-## Future Improvements
+---
+
+<!-- ## Future Improvements
 
 Potential areas for future development include:
 
@@ -339,7 +469,7 @@ Potential areas for future development include:
 - More accurate mathematical expression rendering.
 - More robust response detection independent of `llama-cli` colour formatting.
 - Improved terminal resizing and streaming behaviour.
-- Broader support for terminal emulators and inference engines.
+- Broader support for terminal emulators and inference engines. -->
 
 ## License
 

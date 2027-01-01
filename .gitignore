@@ -4,4 +4,6 @@
 checklist.txt
 /claude
 *.mp4
+*.ipynb
+/performance
 

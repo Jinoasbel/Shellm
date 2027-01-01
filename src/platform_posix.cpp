@@ -41,7 +41,7 @@ void write_all(int fd, const std::string & s) {
     }
 }
 
-int run_pty(char ** cmd, bool show_thinking) {
+int run_pty(char ** cmd, const Config & config) {
     termios original = {};
     winsize ws = {};
     tcgetattr(STDIN_FILENO, &original);
@@ -78,7 +78,7 @@ int run_pty(char ** cmd, bool show_thinking) {
     fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
 
     Filter filter;
-    filter.set_show_thinking(show_thinking);
+    filter.configure(config);
     filter.resize(ws.ws_row ? ws.ws_row : 24, ws.ws_col ? ws.ws_col : 80);
 
     std::string input;  // typed or pasted text the child has not accepted yet
@@ -100,12 +100,12 @@ int run_pty(char ** cmd, bool show_thinking) {
             {stdin_open && input.size() < 65536 ? STDIN_FILENO : -1, POLLIN, 0},
             {master, static_cast<short>(input.empty() ? POLLIN : POLLIN | POLLOUT), 0},
         };
-        int ready = poll(fds, 2, clear_pending || filter.thinking() ? 100 : -1);
+        int ready = poll(fds, 2, clear_pending ? 100 : filter.waiting() ? 20 : -1);
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (ready == 0 && !clear_pending) {  // nothing new: keep the spinner turning
+        if (ready == 0 && !clear_pending) {  // quiet: draw what is still due
             write_all(STDOUT_FILENO, filter.tick());
             continue;
         }
@@ -204,7 +204,7 @@ int run(const Launch & launch) {
         std::fprintf(stderr, "shellm: cannot run %s: %s\n", cmd[0], std::strerror(errno));
         return 127;
     }
-    return run_pty(cmd.data(), launch.show_thinking);
+    return run_pty(cmd.data(), launch.config);
 }
 
 }  // namespace platform

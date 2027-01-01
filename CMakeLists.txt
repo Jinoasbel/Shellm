@@ -1,11 +1,25 @@
 cmake_minimum_required(VERSION 3.18)  # SOURCE_SUBDIR below needs 3.18
-project(shellm VERSION 0.3.1 LANGUAGES C CXX)
+project(shellm VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Visual Studio picks the configuration at build time (--config Release)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Link-time optimisation for release builds, where the compiler supports it
+include(CheckIPOSupported)
+check_ipo_supported(RESULT SHELLM_IPO LANGUAGES C CXX)
+if(SHELLM_IPO)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
+# Fast and small: leave unused code out of release builds
+if(MSVC)
+  add_compile_options("$<$<CONFIG:Release>:/O2;/Gy;/Gw>")
+else()
+  add_compile_options(-ffunction-sections -fdata-sections "$<$<CONFIG:Release>:-O2>")
 endif()
 
 # md4c: small CommonMark parser (MIT). Only its one source file is compiled, so
@@ -37,8 +51,15 @@ target_link_libraries(shellm PRIVATE md4c)
 if(MSVC)
   # /utf-8: the sources contain box-drawing characters and bullets
   target_compile_options(shellm PRIVATE /W4 /utf-8 /permissive-)
+  target_compile_definitions(shellm PRIVATE _CRT_SECURE_NO_WARNINGS)
+  target_link_options(shellm PRIVATE "$<$<CONFIG:Release>:/OPT:REF;/OPT:ICF;/INCREMENTAL:NO>")
 else()
   target_compile_options(shellm PRIVATE -Wall -Wextra)
+  if(APPLE)
+    target_link_options(shellm PRIVATE -Wl,-dead_strip)
+  else()
+    target_link_options(shellm PRIVATE -Wl,--gc-sections "$<$<CONFIG:Release>:-s>")
+  endif()
 endif()
 
 if(WIN32)

@@ -147,6 +147,20 @@ std::string entity(std::string_view e) {
     return std::string(e);
 }
 
+std::string colour_code(int rgb) {
+    return "38;2;" + std::to_string(rgb >> 16) + ";" + std::to_string((rgb >> 8) & 255) + ";" + std::to_string(rgb & 255);
+}
+
+bool ends_in_gap(const std::string & s) {  // ignoring escape codes at the end
+    size_t end = s.size();
+    while (end > 0 && s[end - 1] == 'm') {
+        size_t escape = s.rfind('\x1b', end - 1);
+        if (escape == std::string::npos || s.find('m', escape) != end - 1) break;
+        end = escape;
+    }
+    return end == 0 || s[end - 1] == ' ' || s[end - 1] == '\n';
+}
+
 struct Renderer {
     struct Prefix { std::string first, rest; bool used = false; };
     struct List { bool ordered; unsigned next; };
@@ -163,6 +177,27 @@ struct Renderer {
     std::vector<int> aligns;
     std::vector<std::pair<std::string, size_t>> links;  // url, start in text
     std::vector<MathSpan> math;
+    const Theme * theme = nullptr;
+    bool heading = false;
+
+    // SGR parameters for an element: fixed attributes, then its chosen or built-in colour
+    std::string style(Element e, std::string attributes, const char * fallback) const {
+        std::string colour = theme->color[e] < 0 ? fallback : colour_code(theme->color[e]);
+        if (!attributes.empty() && !colour.empty()) attributes += ';';
+        return attributes + colour;
+    }
+
+    std::string paint(Element e, const char * fallback, const std::string & s) const {
+        return "\x1b[" + style(e, "", fallback) + "m" + s + RESET;
+    }
+
+    std::string base() const {  // the paragraph colour, under every inline style
+        return heading || theme->color[EL_P] < 0 ? "" : "\x1b[" + colour_code(theme->color[EL_P]) + "m";
+    }
+
+    void begin_text() {
+        if (text.empty()) text = base();
+    }
 
     void add_math(std::string & dest, const MathSpan & m, bool is_code) {
         if (is_code) {  // the dollar signs were part of some code after all
@@ -206,13 +241,14 @@ struct Renderer {
     }
 
     void push_style(const std::string & sgr) {
-        styles.push_back("\x1b[" + sgr + "m");
+        begin_text();
+        styles.push_back(sgr.empty() ? "" : "\x1b[" + sgr + "m");
         text += styles.back();
     }
 
     void pop_style() {
         if (!styles.empty()) styles.pop_back();
-        text += RESET;
+        text += RESET + base();
         for (auto & s : styles) text += s;
     }
 
@@ -231,7 +267,7 @@ struct Renderer {
                 else if (static_cast<unsigned char>(c) >= 32) line += c;
             }
             // no gutter in front of code, so that copying it stays clean
-            auto parts = wrap("\x1b[33m" + line, avail());
+            auto parts = wrap("\x1b[" + style(EL_PRE, "", "33") + "m" + line, avail());
             if (parts.empty()) emit("");
             for (auto & p : parts) emit(p);
             start = end + 1;
@@ -276,14 +312,14 @@ struct Renderer {
         auto rule = [&](const char * left, const char * mid, const char * right) {
             std::string s = left;
             for (size_t c = 0; c < cols; ++c) s += repeat("─", w[c] + 2) + (c + 1 < cols ? mid : right);
-            emit(dim(s));
+            emit(paint(EL_TABLE, "2", s));
         };
         rule("┌", "┬", "┐");
         for (size_t r = 0; r < cells.size(); ++r) {
             size_t height = 1;
             for (auto & cell : cells[r]) height = std::max(height, cell.size());
             for (size_t k = 0; k < height; ++k) {
-                std::string line = dim("│");
+                std::string line = paint(EL_TABLE, "2", "│");
                 int border = margin + 1;  // screen column of the latest border
                 for (size_t c = 0; c < cols; ++c) {
                     std::string s = k < cells[r][c].size() ? cells[r][c][k] : "";
@@ -295,7 +331,7 @@ struct Renderer {
                     // jump there, so that a terminal that draws an emoji wider or narrower cannot shift it
                     border += w[c] + 3;
                     if (fits) line += "\x1b[" + std::to_string(border) + "G";
-                    line += dim("│");
+                    line += paint(EL_TABLE, "2", "│");
                 }
                 emit(line);
             }
@@ -310,7 +346,7 @@ int enter_block(MD_BLOCKTYPE type, void * detail, void * ud) {
     switch (type) {
         case MD_BLOCK_QUOTE:
             r.flush();
-            r.prefixes.push_back({dim("│ "), dim("│ ")});
+            r.prefixes.push_back({r.paint(EL_QUOTE, "2", "│ "), r.paint(EL_QUOTE, "2", "│ ")});
             break;
         case MD_BLOCK_UL:
             r.flush();
@@ -326,7 +362,7 @@ int enter_block(MD_BLOCKTYPE type, void * detail, void * ud) {
             auto & list = r.lists.back();
             std::string marker = list.ordered ? std::to_string(list.next++) + ". " : "• ";
             if (li->is_task) marker = li->task_mark == ' ' ? "☐ " : "☑ ";
-            r.prefixes.push_back({"\x1b[36m" + marker + RESET, std::string(display_width(marker), ' ')});
+            r.prefixes.push_back({r.paint(EL_LI, "36", marker), std::string(display_width(marker), ' ')});
             break;
         }
         case MD_BLOCK_HR:
@@ -336,7 +372,8 @@ int enter_block(MD_BLOCKTYPE type, void * detail, void * ud) {
         case MD_BLOCK_H: {
             r.flush();
             unsigned level = static_cast<MD_BLOCK_H_DETAIL *>(detail)->level;
-            r.push_style(level == 1 ? "1;4;35" : level == 2 ? "1;4;36" : "1;36");
+            r.heading = true;
+            r.push_style(r.style(static_cast<Element>(EL_H1 + level - 1), level <= 2 ? "1;4" : "1", level == 1 ? "35" : "36"));
             break;
         }
         case MD_BLOCK_CODE: {
@@ -393,6 +430,7 @@ int leave_block(MD_BLOCKTYPE type, void *, void * ud) {
         case MD_BLOCK_H:
             r.pop_style();
             r.flush();
+            r.heading = false;
             r.gap = true;
             break;
         case MD_BLOCK_CODE:
@@ -426,17 +464,17 @@ int leave_block(MD_BLOCKTYPE type, void *, void * ud) {
 int enter_span(MD_SPANTYPE type, void * detail, void * ud) {
     auto & r = *static_cast<Renderer *>(ud);
     switch (type) {
-        case MD_SPAN_EM: r.push_style("3"); break;
-        case MD_SPAN_STRONG: r.push_style("1"); break;
+        case MD_SPAN_EM: r.push_style(r.style(EL_I, "3", "")); break;
+        case MD_SPAN_STRONG: r.push_style(r.style(EL_B, "1", "")); break;
         case MD_SPAN_DEL: r.push_style("9"); break;
-        case MD_SPAN_CODE: r.push_style("36"); break;
+        case MD_SPAN_CODE: r.push_style(r.style(EL_CODE, "", "36")); break;
         case MD_SPAN_A: {
             auto & href = static_cast<MD_SPAN_A_DETAIL *>(detail)->href;
-            r.push_style("4;34");
+            r.push_style(r.style(EL_A, "4", "34"));
             r.links.push_back({std::string(href.text, href.size), r.text.size()});
             break;
         }
-        case MD_SPAN_IMG: r.text += "[image: "; break;
+        case MD_SPAN_IMG: r.begin_text(); r.text += "[image: "; break;
         default: break;
     }
     return 0;
@@ -456,7 +494,10 @@ int leave_span(MD_SPANTYPE type, void *, void * ud) {
             r.links.pop_back();
             std::string shown = r.text.substr(link.second);
             r.pop_style();
-            if (shown != link.first && "mailto:" + shown != link.first) r.text += " " + dim("(" + link.first + ")");
+            if (shown != link.first && "mailto:" + shown != link.first) {
+                r.text += " " + dim("(" + link.first + ")") + r.base();
+                for (auto & s : r.styles) r.text += s;
+            }
             break;
         }
         case MD_SPAN_IMG: r.text += "]"; break;
@@ -471,16 +512,24 @@ int on_text(MD_TEXTTYPE type, const MD_CHAR * s, MD_SIZE n, void * ud) {
     if (type == MD_TEXT_BR || type == MD_TEXT_SOFTBR) {
         // chat models use single newlines as real line breaks
         if (r.in_table) r.text += " ";
-        else if (r.text.empty() || r.text.back() != '\n') r.text += "\n";
+        else if (display_width(r.text) > 0 && r.text.back() != '\n') r.text += "\n";
     } else if (type == MD_TEXT_ENTITY && !r.in_code) {
+        r.begin_text();
         r.text += entity(v);
     } else {
+        bool is_code = r.in_code || type == MD_TEXT_CODE;
+        if (!r.in_code) r.begin_text();
+        std::string plain;
+        if (!r.theme->emoji && !is_code) {
+            plain = without_emoji(v, ends_in_gap(r.text));
+            v = plain;
+        }
         std::string & dest = r.in_code ? r.code : r.text;
         for (size_t i = 0; i < v.size();) {
             char32_t cp;
             size_t len = decode(v, i, cp);
             if (cp >= MATH_MARK && cp - MATH_MARK < r.math.size())
-                r.add_math(dest, r.math[cp - MATH_MARK], r.in_code || type == MD_TEXT_CODE);
+                r.add_math(dest, r.math[cp - MATH_MARK], is_code);
             else if (r.in_code || static_cast<unsigned char>(v[i]) >= 32)
                 dest += v.substr(i, len);
             i += len;
@@ -555,8 +604,44 @@ int display_width(std::string_view s) {
     return w;
 }
 
-std::vector<std::string> render_markdown(std::string_view markdown, int width) {
+std::string without_emoji(std::string_view s, bool at_gap) {
+    static const struct { char32_t emoji; const char * plain; } PLAIN[] = {
+        {0x2705, "✓"}, {0x2714, "✓"}, {0x2611, "✓"}, {0x274C, "✗"}, {0x274E, "✗"}, {0x2716, "✗"},
+        {0x27A1, "→"}, {0x2B05, "←"}, {0x2B06, "↑"}, {0x2B07, "↓"}, {0x26A0, "!"},  {0x2757, "!"},
+        {0x2753, "?"}, {0x2B50, "★"}, {0x1F31F, "★"}};
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        char32_t base;
+        size_t first = decode(s, i, base);
+        int width;
+        size_t length = cluster(s, i, width);
+        std::string_view whole = s.substr(i, length);
+        bool symbol = (base >= 0x2300 && base <= 0x23FF) || (base >= 0x2600 && base <= 0x27BF) ||
+                      (base >= 0x2B00 && base <= 0x2BFF);
+        bool emoji = (base >= 0x1F000 && base <= 0x1FAFF) || (symbol && width == 2);
+        if (whole.find("\u20E3") != std::string_view::npos) {
+            out += whole.substr(0, first);  // keycap: keep the digit
+        } else if (!emoji) {
+            std::string kept(whole);
+            size_t selector = kept.find("\uFE0F");
+            if (selector != std::string::npos) kept.erase(selector, 3);
+            out += kept;
+        } else {
+            const char * plain = nullptr;
+            for (auto & p : PLAIN)
+                if (p.emoji == base) plain = p.plain;
+            bool gap = out.empty() ? at_gap : out.back() == ' ';
+            if (plain) out += plain;
+            else if (gap && i + length < s.size() && s[i + length] == ' ') ++length;  // no double spaces
+        }
+        i += length;
+    }
+    return out;
+}
+
+std::vector<std::string> render_markdown(std::string_view markdown, int width, const Theme & theme) {
     Renderer r;
+    r.theme = &theme;
     r.width = std::max(width, 20);
 
     MD_PARSER parser = {};
