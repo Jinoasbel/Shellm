@@ -1,5 +1,7 @@
-// Linux and macOS: llama-cli writes to /dev/tty, so it runs inside a pseudo-terminal.
+// Linux and macOS: llama-cli runs inside a pseudo-terminal. shellm edits the message at the
+// prompt itself and hands it over whole, so llama-cli only reads plain lines.
 #include "platform.hpp"
+#include "editor.hpp"
 #include "filter.hpp"
 
 #include <fcntl.h>
@@ -21,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -41,14 +44,151 @@ void write_all(int fd, const std::string & s) {
     }
 }
 
-int run_pty(char ** cmd, const Config & config) {
+// Turns terminal bytes into keys, including the extended codes for Shift+Enter and Ctrl+Enter.
+class KeyReader {
+public:
+    void feed(const char * data, size_t size, std::deque<Key> & keys) {
+        pending_.append(data, size);
+        size_t i = 0;
+        while (i < pending_.size()) {
+            size_t used = pasting_ ? paste(i, keys) : one(i, keys);
+            if (used == 0) break;  // the rest has not arrived yet
+            i += used;
+        }
+        pending_.erase(0, i);
+    }
+
+private:
+    std::string pending_;
+    bool pasting_ = false;
+
+    static void add(std::deque<Key> & keys, Key::Kind kind, int modifiers = 0, std::string text = "") {
+        Key key;
+        key.kind = kind;
+        key.text = std::move(text);
+        key.shift = modifiers & 1;
+        key.alt = modifiers & 2;
+        key.ctrl = modifiers & 4;
+        keys.push_back(std::move(key));
+    }
+
+    static void control(std::deque<Key> & keys, int c) {  // Ctrl+A is 1, and so on
+        switch (c) {
+            case 1: add(keys, Key::Home); break;
+            case 3: add(keys, Key::Interrupt); break;
+            case 4: add(keys, Key::Eof); break;
+            case 5: add(keys, Key::End); break;
+            case 8: add(keys, Key::Backspace); break;
+            case 9: add(keys, Key::Text, 0, "\t"); break;
+            case 10: add(keys, Key::LineFeed); break;
+            case 12: add(keys, Key::ClearScreen); break;
+            case 13: add(keys, Key::Enter); break;
+            case 21: add(keys, Key::ClearLine); break;
+            case 23: add(keys, Key::DeleteWord); break;
+        }
+    }
+
+    // a key reported with its code and modifiers (kitty protocol, xterm modifyOtherKeys)
+    static void special(std::deque<Key> & keys, int code, int modifiers) {
+        if (code == 13 || code == 57414) add(keys, Key::Enter, modifiers);  // 57414: keypad Enter
+        else if (code == 127 || code == 8) add(keys, modifiers & 6 ? Key::DeleteWord : Key::Backspace);
+        else if (code == 9) add(keys, Key::Text, 0, "\t");
+        else if ((modifiers & 4) && code >= 'a' && code <= 'z') control(keys, code - 'a' + 1);
+        else if (!(modifiers & 6) && code >= 32 && code < 127) add(keys, Key::Text, 0, std::string(1, static_cast<char>(code)));
+    }
+
+    size_t paste(size_t i, std::deque<Key> & keys) {  // bracketed paste: text is taken as it is
+        size_t end = pending_.find("\x1b[201~", i);
+        if (end != std::string::npos) {
+            add(keys, Key::Text, 0, pending_.substr(i, end - i));
+            pasting_ = false;
+            return end + 6 - i;
+        }
+        size_t safe = pending_.size() > i + 5 ? pending_.size() - 5 : i;  // the end mark may be split
+        while (safe > i && ((pending_[safe] & 0xc0) == 0x80 || pending_[safe - 1] == '\r')) --safe;
+        if (safe > i) add(keys, Key::Text, 0, pending_.substr(i, safe - i));
+        return safe - i;
+    }
+
+    size_t one(size_t i, std::deque<Key> & keys) {
+        unsigned char c = pending_[i];
+        size_t left = pending_.size() - i;
+        if (c == 0x1b) {
+            if (left < 2) return 0;
+            char next = pending_[i + 1];
+            if (next == '\r') { add(keys, Key::Enter, 2); return 2; }  // Alt+Enter
+            if (next == 0x7f) { add(keys, Key::DeleteWord); return 2; }
+            if (next != '[' && next != 'O') return 1;  // a lone Escape
+            size_t end = i + 2;
+            while (end < pending_.size() && !(pending_[end] >= 0x40 && pending_[end] <= 0x7e)) ++end;
+            if (end == pending_.size()) return 0;
+            sequence(pending_.substr(i + 2, end - i - 2), pending_[end], keys);
+            return end + 1 - i;
+        }
+        if (c == 0x7f) { add(keys, Key::Backspace); return 1; }
+        if (c < 32) { control(keys, c); return 1; }
+        size_t end = i;
+        while (end < pending_.size() && static_cast<unsigned char>(pending_[end]) >= 32 && pending_[end] != 0x7f) ++end;
+        for (size_t back = 1; back <= 3 && back <= end - i; ++back) {  // keep half a character for later
+            unsigned char b = pending_[end - back];
+            if ((b & 0xc0) == 0x80) continue;
+            size_t need = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;
+            if (need > back && end == pending_.size()) end -= back;
+            break;
+        }
+        if (end == i) return 0;
+        add(keys, Key::Text, 0, pending_.substr(i, end - i));
+        return end - i;
+    }
+
+    void sequence(const std::string & body, char final, std::deque<Key> & keys) {
+        int value[3] = {0, 1, 0};
+        size_t at = 0;
+        for (int n = 0; n < 3 && at < body.size(); ++n) {
+            if (body[at] >= '0' && body[at] <= '9') value[n] = std::atoi(body.c_str() + at);
+            at = body.find(';', at);
+            if (at == std::string::npos) break;
+            ++at;
+        }
+        int modifiers = value[1] > 0 ? value[1] - 1 : 0;
+        switch (final) {
+            case 'u': special(keys, value[0], modifiers); break;
+            case 'A': add(keys, Key::Up); break;
+            case 'B': add(keys, Key::Down); break;
+            case 'C': add(keys, Key::Right); break;
+            case 'D': add(keys, Key::Left); break;
+            case 'H': add(keys, Key::Home); break;
+            case 'F': add(keys, Key::End); break;
+            case '~':
+                if (value[0] == 27) special(keys, value[2], modifiers);
+                else if (value[0] == 1 || value[0] == 7) add(keys, Key::Home);
+                else if (value[0] == 4 || value[0] == 8) add(keys, Key::End);
+                else if (value[0] == 3) add(keys, Key::Delete);
+                else if (value[0] == 200) pasting_ = true;
+                break;
+        }
+    }
+};
+
+// ask for bracketed paste and for modifiers on Enter; terminals ignore what they do not know
+const char * const KEYS_ON = "\x1b[?2004h\x1b[>1u\x1b[>4;2m\x1b[0m";
+const char * const KEYS_OFF = "\x1b[>4;0m\x1b[<u\x1b[?2004l";
+
+int run_pty(char ** cmd, const Config & config, bool chat, bool multiline) {
     termios original = {};
     winsize ws = {};
     tcgetattr(STDIN_FILENO, &original);
     ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws);
 
+    termios child = original;
+    if (chat) {  // llama-cli gets whole lines of any length from us: no echo, no line editing
+        child.c_lflag &= ~static_cast<tcflag_t>(ECHO | ICANON);
+        child.c_cc[VMIN] = 1;
+        child.c_cc[VTIME] = 0;
+    }
+
     int master = -1;
-    pid_t pid = forkpty(&master, nullptr, &original, &ws);
+    pid_t pid = forkpty(&master, nullptr, &child, &ws);
     if (pid < 0) {
         std::perror("shellm: forkpty");
         return 1;
@@ -83,10 +223,24 @@ int run_pty(char ** cmd, const Config & config) {
 
     std::string input;  // typed or pasted text the child has not accepted yet
     bool stdin_open = true;
-    bool typed_line = false;
-    std::string line;           // what has been typed since the last Enter
-    bool line_unsure = false;   // arrows or control keys were used
-    bool clear_pending = false;
+    Editor editor(config.ctrl_enter);
+    KeyReader reader;
+    std::deque<Key> keys;  // typed and not yet used: type-ahead waits here for the prompt
+    bool editing = false;
+    editor.resize(ws.ws_row ? ws.ws_row : 24, ws.ws_col ? ws.ws_col : 80);
+    if (chat) filter.set_external_echo();
+    auto use_keys = [&]() {  // hand waiting keys to the editor
+        while (editing && !keys.empty()) {
+            std::string screen;
+            Editor::Result result = editor.press(keys.front(), screen);
+            keys.pop_front();
+            write_all(STDOUT_FILENO, screen);
+            if (result == Editor::Result::Editing) continue;
+            editing = false;
+            write_all(STDOUT_FILENO, KEYS_OFF);
+            input += encode_for_llama(result == Editor::Result::Submit ? editor.message() : "/exit", multiline);
+        }
+    };
     char buf[8192];
     while (!g_killed) {
         if (g_resized) {
@@ -94,54 +248,49 @@ int run_pty(char ** cmd, const Config & config) {
             if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) {
                 ioctl(master, TIOCSWINSZ, &ws);
                 filter.resize(ws.ws_row, ws.ws_col);
+                editor.resize(ws.ws_row, ws.ws_col);
+                if (editing) write_all(STDOUT_FILENO, editor.redraw());
             }
         }
         pollfd fds[2] = {
             {stdin_open && input.size() < 65536 ? STDIN_FILENO : -1, POLLIN, 0},
             {master, static_cast<short>(input.empty() ? POLLIN : POLLIN | POLLOUT), 0},
         };
-        int ready = poll(fds, 2, clear_pending ? 100 : filter.waiting() ? 20 : -1);
+        // once llama-cli shows its prompt and stays quiet, the editor takes over
+        bool prompting = chat && !editing && filter.at_prompt() && input.empty();
+        int ready = poll(fds, 2, prompting ? 30 : filter.waiting() ? 20 : -1);
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (ready == 0 && !clear_pending) {  // quiet: draw what is still due
-            write_all(STDOUT_FILENO, filter.tick());
+        if (ready == 0 && prompting) {
+            std::string prompt = filter.prompt();
+            filter.input_sent();
+            editing = true;
+            write_all(STDOUT_FILENO, KEYS_ON);
+            write_all(STDOUT_FILENO, editor.start(prompt));
+            use_keys();
             continue;
         }
-        if (ready == 0) {  // llama-cli has erased "/cls": clear and redraw
-            write_all(STDOUT_FILENO, "\x1b[H\x1b[2J\x1b[3J> ");
-            clear_pending = false;
+        if (ready == 0) {  // quiet: draw what is still due
+            write_all(STDOUT_FILENO, filter.tick());
             continue;
         }
         if (fds[0].revents & (POLLIN | POLLHUP)) {
             ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
-            if (n > 0) {
-                for (ssize_t k = 0; k < n; ++k) {
-                    unsigned char key = static_cast<unsigned char>(buf[k]);
-                    if (key == '\r') {
-                        if (!line_unsure && line == "/cls" && filter.reading_input()) {
-                            input.append(4, '\x7f');  // erase it instead of sending it to the model
-                            clear_pending = true;
-                        } else {
-                            input += '\r';
-                        }
-                        line.clear();
-                        line_unsure = false;
-                        continue;
-                    }
-                    if (key == 0x7f || key == 0x08) {
-                        if (!line.empty()) line.pop_back();
-                    } else if (key < 0x20) {
-                        line_unsure = true;
-                    } else {
-                        line += static_cast<char>(key);
-                    }
-                    input += static_cast<char>(key);
-                }
-                typed_line |= std::memchr(buf, '\r', static_cast<size_t>(n)) != nullptr;
-            } else {
+            if (n <= 0) {
                 stdin_open = false;
+            } else if (!chat) {
+                input.append(buf, static_cast<size_t>(n));
+            } else {
+                reader.feed(buf, static_cast<size_t>(n), keys);
+                use_keys();
+                if (!editing)  // llama-cli is busy: Ctrl+C must reach it now
+                    for (size_t k = keys.size(); k-- > 0;)
+                        if (keys[k].kind == Key::Interrupt) {
+                            input += '\x03';
+                            keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(k));
+                        }
             }
         }
         if (fds[1].revents & POLLOUT) {
@@ -155,6 +304,7 @@ int run_pty(char ** cmd, const Config & config) {
         }
     }
 
+    if (editing) write_all(STDOUT_FILENO, KEYS_OFF);
     write_all(STDOUT_FILENO, filter.finish() + "\x1b[0m");
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &original);
     if (g_killed) kill(pid, SIGTERM);
@@ -162,12 +312,7 @@ int run_pty(char ** cmd, const Config & config) {
 
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-    if (code == 0 && typed_line && !filter.saw_prompt()) {
-        std::fputs("shellm: nothing was rendered because no coloured prompt was seen.\n"
-                   "           Older llama.cpp builds need --color.\n", stderr);
-    }
-    return code;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
 }  // namespace
@@ -195,16 +340,21 @@ bool terminal_size(int & rows, int & cols) {
 }
 
 int run(const Launch & launch) {
+    std::vector<std::string> command = launch.command;
+    bool interactive = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
+    bool chat = interactive && is_llama_chat(command.front());
+    // colours mark where answers start; simple input reads the lines we send as they are
+    if (chat) command.insert(command.end(), {"--color", "on", "--simple-io"});
+
     std::vector<char *> cmd;
-    for (auto & arg : launch.command) cmd.push_back(const_cast<char *>(arg.c_str()));
+    for (auto & arg : command) cmd.push_back(const_cast<char *>(arg.c_str()));
     cmd.push_back(nullptr);
-    // piped or redirected: stay out of the way
-    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+    if (!interactive) {  // piped or redirected: stay out of the way
         execvp(cmd[0], cmd.data());
         std::fprintf(stderr, "shellm: cannot run %s: %s\n", cmd[0], std::strerror(errno));
         return 127;
     }
-    return run_pty(cmd.data(), launch.config);
+    return run_pty(cmd.data(), launch.config, chat, has_multiline_flag(launch.command));
 }
 
 }  // namespace platform

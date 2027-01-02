@@ -17,9 +17,12 @@ public:
     bool waiting() const { return hidden_ || stale_; }  // call tick() again soon
     std::string tick();                                 // work that has become due
     bool saw_prompt() const { return armed_; }
-    bool reading_input() const { return in_input_; }
-    bool at_prompt() const { return in_input_ && (tail_ == "> " || tail_ == ": "); }
-    void input_sent() { tail_.clear(); }
+    bool at_prompt() const {  // llama-cli is waiting for a line
+        return in_input_ && line_.size() >= 2 && (line_.compare(line_.size() - 2, 2, "> ") == 0 ||
+                                                  line_.compare(line_.size() - 2, 2, ": ") == 0);
+    }
+    const std::string & prompt() const { return line_; }
+    void input_sent() { line_.clear(); }
     void set_external_echo() { external_echo_ = true; }  // typed input bypasses feed()
 
 private:
@@ -42,7 +45,7 @@ private:
     std::string md_;                  // markdown not yet committed to the screen
     std::string held_;                // magenta text while timings are switched off
     std::string out_;
-    std::string tail_;                // last two characters of plain text written
+    std::string line_;                // plain text on the current line, such as the prompt
     std::vector<std::string> shown_;  // preview lines now on screen
     Clock::time_point previewed_, spun_;
     bool stale_ = false;    // new text is waiting for the next redraw

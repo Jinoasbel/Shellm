@@ -1,7 +1,6 @@
 <h1 align="center">shellm</h1>
 
 <h2 align="center">Shell + LLM</h2>
-<h4 align="center">V0.4.0</h4>
 
 <h3 align="center"><i>Render Markdown directly in your terminal while interacting with local LLMs.</i></h3>
 
@@ -15,8 +14,6 @@
 </p>
 
 <p align="center"><img src="res/shellm.png" width=90%></p>
-
-https://github.com/user-attachments/assets/4b2d9f64-619f-46fa-b35c-e03ce37a7ebe
 
 ## The Problem
 
@@ -32,15 +29,10 @@ Existing Markdown viewers generally require saving responses as `.md` files befo
 
 - **Live Markdown Rendering:** Renders LLM responses progressively, on every turn of an interactive conversation.
 - **Mathematical Expressions:** Supports LaTeX-style expressions with Unicode-based rendering.
-
-<p align="center"><img src="res/symbols.png" width=90%></p>
-
-
-- **Persistent Settings:** Saves runtime, display, and colour preferences between sessions.
+- **Interactive Message Editor:** Edit multi-line messages directly in the terminal before sending them.
+- **Flexible Keyboard Controls:** Configure Enter and Ctrl+Enter behaviour for message submission and line breaks.
+- **Persistent Settings:** Saves runtime, display, keyboard, and colour preferences between sessions.
 - **Customisable Colours:** Configure colours for headings, paragraphs, code, links, lists, quotes, and tables.
-
-<p align="center"><img src="res/colors.png" width=90%></p>
-
 - **Thinking Visibility:** Choose between displaying reasoning output and a loading spinner.
 - **Runtime Metrics:** Toggle inference performance information.
 - **Emoji Control:** Enable or disable emojis while preserving their meaningful symbols.
@@ -48,8 +40,11 @@ Existing Markdown viewers generally require saving responses as `.md` files befo
 - **Optimised Rendering:** Redraws only changed terminal lines at a capped refresh rate.
 - **Cross-Platform:** Supports Windows, Linux and macOS.
 
-<p align="center"><img src="res/table.png" width=90%></p>
+<p align="center"><img src="res/symbols.png" width=90%></p>
 
+<p align="center"><img src="res/colors.png" width=90%></p>
+
+<p align="center"><img src="res/table.png" width=90%></p>
 
 ## Usage
 
@@ -65,29 +60,82 @@ Instead of invoking `llama-cli` directly:
 llama-cli -m model.gguf
 ```
 
+Alternatively, configure the default runtime once:
+
+```sh
+shellm --def_llm_runtime llama-cli
+```
+
+After configuring the runtime, launch it directly:
+
+```sh
+shellm -m model.gguf [llama-cli flags]
+```
+
+`llama-cli` must be available in your system's `PATH`, or you must provide its full executable path.
+
 Shellm also supports rendering an existing Markdown file:
 
 ```sh
 shellm --render answer.md
 ```
 
-### Settings
+## Build
+
+### Requirements
+
+- CMake 3.18+
+- C++17 compatible compiler
+- Git
+- Network access during the first configuration to fetch [md4c](https://github.com/mity/md4c), the Markdown parser.
+
+### Linux / macOS
+
+```sh
+cmake -B build
+cmake --build build
+"./build/Release/linux x64/shellm" llama-cli -m model.gguf
+```
+
+### Windows (Visual Studio / MSVC)
+
+```bat
+cmake -B build
+cmake --build build --config Release
+"build\Release\win x64\shellm.exe" llama-cli -m model.gguf
+```
+
+### Testing Without a Model
+
+On Linux/macOS, you can test Shellm using the included mock executable:
+
+```sh
+"./build/Release/linux x64/shellm" tests/fake-llama-cli.py
+```
+
+### Rendering a Markdown File
+
+```sh
+shellm --render answer.md
+```
+
+## Settings
 
 Settings are saved persistently, so each preference only needs to be configured once.
 
-**Runtime configuration**
+### Runtime Configuration
 
 ```sh
 shellm --def_llm_runtime llama-cli
 ```
 
-After configuring the runtime, you can launch it directly:
+After configuring the runtime:
 
 ```sh
 shellm -m model.gguf [llama-cli flags]
 ```
 
-**Display preferences**
+### Display Preferences
 
 ```sh
 shellm --show_thinking f
@@ -103,7 +151,24 @@ Switches accept `t`, `true`, `f` or `false`.
 
 When emojis are disabled, meaningful emojis are converted into plain symbols (for example, ✅ becomes ✓ and ❌ becomes ✗). Code blocks are not modified.
 
-**Colour customisation**
+### Keyboard Configuration
+
+```sh
+shellm --enable_ctrl_enter
+```
+
+This changes the default keyboard behaviour:
+
+- Enter creates a new line.
+- Ctrl+Enter sends the message.
+
+Disable it with:
+
+```sh
+shellm --enable_ctrl_enter f
+```
+
+### Colour Customisation
 
 ```sh
 shellm --ch1 ff8800 --cp silver
@@ -136,13 +201,13 @@ A colour can be specified using:
 ```powershell
 shellm --show_emoji f --show_runtime_metrics f
 shellm --ch1 ff8800 --cp silver --ccode 0ff
-shellm --show_colors          # every named colour, shown in itself
-shellm --show_colors 000      # preview a hex value
+shellm --show_colors
+shellm --show_colors 000
 ```
 
 In PowerShell, leave out the `#` in hexadecimal colours or quote it (for example, `"#ff8800"`), because a bare `#` starts a comment.
 
-**Inspecting settings**
+### Inspecting Settings
 
 ```sh
 shellm --show_colors
@@ -182,13 +247,72 @@ Each record contains:
 | 2 | Show thinking |
 | 3 | Show emoji |
 | 4 | Show runtime metrics |
+| 5 | Enable Ctrl+Enter |
 | 16 and above | Colour settings (RGB) |
 
 Unknown tags are skipped when reading the configuration, allowing forward compatibility.
 
-Existing configuration files remain compatible with v0.4.0.
+## Interactive Message Editor
 
-### Chat Commands
+Shellm provides an integrated multi-line message editor, allowing users to compose and modify messages directly at the terminal prompt before sending them to `llama-cli`.
+
+### Keyboard Shortcuts
+
+| Key | Default | With `--enable_ctrl_enter` |
+|---|---|---|
+| Enter | Send | New line |
+| Shift+Enter | New line | New line |
+| Alt+Enter | New line | New line |
+| Ctrl+Enter | Send | Send |
+| Ctrl+J | New line | Send |
+| Ctrl+D on a message | Nothing | Send |
+
+### Editing Messages
+
+The message editor supports:
+
+- Arrow keys for navigation.
+- Home and End for line navigation.
+- Backspace and Delete across multiple lines.
+- Ctrl+W to delete a word.
+- Ctrl+U to clear text from the cursor to the beginning of the line.
+- Up on the first line to recall earlier messages.
+- Multi-line clipboard pasting.
+- Trailing `\` followed by Enter to continue onto a new line.
+
+Additional controls:
+
+- **Ctrl+C:** Clears the current message, or quits if the message is empty.
+- **Ctrl+D:** Sends the current message when applicable, or quits on an empty line.
+
+### Terminal Compatibility
+
+Distinguishing Shift+Enter and Ctrl+Enter from regular Enter depends on terminal capabilities.
+
+**Windows**
+
+Windows reports these key combinations to programs. However, some terminals, including the integrated VS Code terminal, may still send Shift+Enter as plain Enter.
+
+**Linux / macOS**
+
+The terminal must support either:
+
+- The kitty keyboard protocol.
+- xterm's `modifyOtherKeys`.
+
+Supported terminals include kitty, WezTerm, foot and xterm.
+
+When using tmux, enable extended key support:
+
+```sh
+set -g extended-keys on
+```
+
+Where a key arrives as plain Enter, use Ctrl+J for a new line, or Ctrl+D to send in Ctrl+Enter mode.
+
+Alt+Enter also works in many terminals, although Windows Terminal uses it for full-screen functionality.
+
+## Chat Commands
 
 Shellm supports commands during an interactive session.
 
@@ -197,97 +321,6 @@ Shellm supports commands during an interactive session.
 | `/cls` | Clears the screen and terminal scrollback without clearing conversation history. |
 
 To clear the actual conversation history, use `llama-cli`'s own `/clear` command.
-
-## Build
-
-### Requirements
-
-- CMake 3.18+
-- C++17 compatible compiler
-- Git
-- Network access during the first configuration to fetch [md4c](https://github.com/mity/md4c), the Markdown parser.
-
-### Linux / macOS
-
-```sh
-cmake -B build
-cmake --build build
-"./build/Release/linux x64/shellm" llama-cli -m model.gguf
-```
-
-### Windows (Visual Studio / MSVC)
-
-```bat
-cmake -B build
-cmake --build build --config Release
-"build\Release\win x64\shellm.exe" llama-cli -m model.gguf
-```
-
-`llama-cli` must be available in your system's `PATH`, or you must provide its full executable path.
-
-### Testing Without a Model
-
-On Linux/macOS, you can test Shellm using the included mock executable:
-
-```sh
-"./build/Release/linux x64/shellm" tests/fake-llama-cli.py
-```
-
-### Rendering a Markdown File
-
-```sh
-shellm --render answer.md
-```
-
-## Performance Improvements (v0.4.0)
-
-Version 0.4.0 introduces significant rendering optimisations and build improvements.
-
-Previously, Shellm repeatedly redrew entire blocks while responses were streaming. This resulted in unnecessary terminal output and CPU usage.
-
-The updated implementation:
-
-- Redraws only changed lines instead of repeatedly refreshing entire blocks.
-- Caps the redraw rate to reduce unnecessary terminal updates.
-- Uses link-time optimisation (LTO) during compilation.
-- Reduces executable size while improving rendering efficiency.
-
-### Benchmark Comparison
-
-Measured on Linux unless otherwise noted.
-
-| Metric | v0.3.1 | v0.4.0 | Improvement |
-|---|---:|---:|---:|
-| CPU time (long streamed answer) | 0.40 s | 0.05 s | 87.5% less |
-| Data sent to terminal | 4.15 MB | 0.15 MB | 96.4% less |
-| Binary size | 343 KB | 252 KB | 26.5% smaller |
-| Static Windows binary (MinGW) | 3.15 MB | 1.24 MB | 60.6% smaller |
-
-### Graphical Performance Comparison
-
-The following charts compare the measured values between v0.3.1 and v0.4.0. Each metric is independently scaled.
-
-<p align="center"><img src="res/benchmark_summary.png" width=90% ></p>
-
-The performance measurements demonstrate a substantial reduction in terminal I/O and CPU consumption, alongside smaller executable sizes.
-
-**Note:** Performance was tested using `llama-cli` on Linux and MinGW builds under Wine. MSVC compilation has not yet been tested, so its performance and binary size remain unmeasured.
-
-### Updating to v0.4.0
-
-To update an existing project, replace your `src` folder and `CMakeLists.txt`, then rebuild:
-
-```sh
-cmake --build build --config Release --clean-first
-```
-
-For Linux/macOS builds:
-
-```sh
-cmake --build build --clean-first
-```
-
-If compilation with MSVC reports an error, provide the build output for troubleshooting.
 
 ## Supported Markdown Elements
 
@@ -319,13 +352,13 @@ Supported delimiters include:
 
 Mathematical expressions are approximated using Unicode text, including:
 
-- Greek letters and mathematical symbols
-- Superscripts and subscripts
-- Roots and accents
-- Stacked fractions
-- Multi-line matrices, cases, and aligned equations
+- Greek letters and mathematical symbols.
+- Superscripts and subscripts.
+- Roots and accents.
+- Stacked fractions.
+- Multi-line matrices, cases, and aligned equations.
 
-Where Unicode does not provide a suitable raised or lowered character, expressions fall back to textual representations such as `^(...)` or `_(...)`. Unsupported commands are displayed as written.
+Where Unicode does not provide a suitable raised or lowered character, expressions fall back to textual representations such as `^(...)` or `_(...)`. Unsupported LaTeX commands are displayed as written.
 
 To see a sample:
 
@@ -429,7 +462,51 @@ Shellm handles this by temporarily redrawing unfinished blocks:
 
 A blank line or closing code fence generally indicates that a block has finished.
 
-**v0.4.0 rendering optimisation:** Instead of repeatedly redrawing the entire response, Shellm now redraws only changed lines at a capped refresh rate. This reduces unnecessary terminal output and CPU consumption.
+**Rendering optimisation:** Shellm redraws only changed lines at a capped refresh rate instead of repeatedly redrawing the entire response. This reduces unnecessary terminal output and CPU consumption.
+
+### 4. Interactive Input Handling
+
+At the prompt, Shellm manages the message editor independently rather than relying on `llama-cli` to handle message composition.
+
+The editor maintains the current message, processes keyboard input, supports multi-line editing, and passes the completed lines to `llama-cli`.
+
+This provides more control over message composition, navigation, and submission behaviour.
+
+The keyboard configuration determines whether Enter or Ctrl+Enter submits the message, while the remaining shortcuts allow users to edit and navigate their input.
+
+## Performance Improvements (v0.4.0)
+
+Version 0.4.0 introduced significant rendering optimisations and build improvements.
+
+Previously, Shellm repeatedly redrew entire blocks while responses were streaming. This resulted in unnecessary terminal output and CPU usage.
+
+The updated implementation:
+
+- Redraws only changed lines instead of repeatedly refreshing entire blocks.
+- Caps the redraw rate to reduce unnecessary terminal updates.
+- Uses link-time optimisation (LTO) during compilation.
+- Reduces executable size while improving rendering efficiency.
+
+### Benchmark Comparison
+
+Measured on Linux unless otherwise noted.
+
+| Metric | v0.3.1 | v0.4.0 | Improvement |
+|---|---:|---:|---:|
+| CPU time (long streamed answer) | 0.40 s | 0.05 s | 87.5% less |
+| Data sent to terminal | 4.15 MB | 0.15 MB | 96.4% less |
+| Binary size | 343 KB | 252 KB | 26.5% smaller |
+| Static Windows binary (MinGW) | 3.15 MB | 1.24 MB | 60.6% smaller |
+
+### Graphical Performance Comparison
+
+The following charts compare the measured values between v0.3.1 and v0.4.0. Each metric is independently scaled.
+
+<p align="center"><img src="res/benchmark_summary.png" width=90%></p>
+
+The performance measurements demonstrate a substantial reduction in terminal I/O and CPU consumption, alongside smaller executable sizes.
+
+**Note:** Performance was tested using `llama-cli` on Linux and MinGW builds under Wine. MSVC compilation has not yet been tested, so its performance and binary size remain unmeasured.
 
 ## Platform-Specific Behaviour
 
@@ -437,39 +514,31 @@ A blank line or closing code fence generally indicates that a block has finished
 
 - Requires Windows 10 or later.
 - Windows Terminal is recommended.
-- When output is piped, `llama-cli` uses basic line input, so Tab completion is unavailable.
-- Shellm automatically adds `--color on` to the command, requiring a recent `llama.cpp` build.
-- Shellm reads user input and passes it to `llama-cli` one line at a time.
-- The trailing `\` is now removed from the screen after pressing Enter.
+- Uses pipes to capture `llama-cli` output.
+- Shellm automatically adds `--color on` to the command.
+- When output is piped, `llama-cli` uses basic line input, so its Tab completion is unavailable.
+- Terminal key reporting can affect the behaviour of Shift+Enter and Ctrl+Enter.
 
 ### Linux / macOS
 
 - Uses a pseudo-terminal to capture interactive output.
 - Colour output must remain enabled for Markdown rendering.
 - Older `llama.cpp` builds may require explicitly passing `--color`.
+- Distinguishing special Enter combinations requires kitty keyboard protocol or xterm `modifyOtherKeys` support.
+- In tmux, enable `extended-keys on` for improved keyboard compatibility.
 
 ## Limitations
 
-- **Colour dependency:** Rendering depends on the ANSI colour sequences currently emitted by `llama-cli`. Disabling colour output prevents Shellm from identifying the response correctly.
+- **Colour dependency:** Rendering depends on the ANSI colour sequences currently emitted by `llama-cli`. Shellm automatically adds `--color on` to interactive chat commands.
+- **Tab completion:** `llama-cli`'s Tab completion for `/read` paths is not available at the Shellm prompt.
 - **Long blocks:** While a block is longer than the visible terminal area, only its tail is displayed until the block is completed.
 - **Mathematical rendering:** Mathematical expressions are approximated using Unicode characters. Where Unicode has no suitable raised or lowered character, textual fallbacks such as `^(...)` and `_(...)` are used. Unsupported LaTeX commands are displayed as written.
 - **No syntax highlighting:** Code blocks are rendered, but programming-language syntax highlighting is not currently implemented.
 - **Thinking output:** `--show_thinking f` hides content marked by `llama-cli` as `[Start thinking]`. Reasoning written as ordinary text by a model cannot be detected automatically.
 - **Character widths:** Table borders are positioned by column, preventing emoji widths from shifting the borders. However, text inside cells may still appear slightly misaligned depending on how the terminal renders emoji and complex scripts.
 - **Terminal resizing:** Resizing the terminal during an answer stream may leave a few stray lines.
+- **Keyboard compatibility:** Distinguishing special Enter combinations depends on the terminal's keyboard protocol support.
 - **Piped input/output:** When input or output is already piped, Shellm runs the underlying command unchanged. On Linux/macOS, add `--simple-io --color off` to capture a `-st` answer using `>`, because `llama-cli` otherwise writes directly to the terminal.
-
----
-
-<!-- ## Future Improvements
-
-Potential areas for future development include:
-
-- Syntax highlighting for fenced code blocks.
-- More accurate mathematical expression rendering.
-- More robust response detection independent of `llama-cli` colour formatting.
-- Improved terminal resizing and streaming behaviour.
-- Broader support for terminal emulators and inference engines. -->
 
 ## License
 

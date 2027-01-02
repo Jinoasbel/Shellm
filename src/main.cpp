@@ -23,10 +23,12 @@ const char * USAGE =
     "  --show_thinking <t|f>                   f hides reasoning behind a spinner\n"
     "  --show_emoji <t|f>                      f removes emoji from answers\n"
     "  --show_runtime_metrics <t|f>            f hides the [ Prompt | Generation ] line\n"
+    "  --enable_ctrl_enter [t|f]               Enter makes a new line, Ctrl+Enter sends\n"
     "  --ch1 ... --ch6 <colour>                headings\n"
     "  --cp --cb --ci --ccode --cpre --ca      paragraph, bold, italic, code, code block, link\n"
     "  --cli --cquote --ctable <colour>        list marker, quote bar, table border\n\n"
-    "A colour is a name, hex such as ff8800, or 'default'.\n";
+    "A colour is a name, hex such as ff8800, or 'default'.\n\n"
+    "at the prompt: Shift+Enter (or Ctrl+J) makes a new line, /cls clears the screen\n";
 
 const struct { const char * name; int rgb; } COLOURS[] = {
     {"black", 0x000000},  {"white", 0xffffff},  {"gray", 0x808080},   {"silver", 0xc0c0c0}, {"red", 0xff0000},
@@ -68,9 +70,9 @@ int fail(const std::string & message) {
 void print_config(const Config & config) {
     auto yes = [](bool on) { return on ? "true" : "false"; };
     std::printf("llm_runtime           %s\nshow_thinking         %s\nshow_emoji            %s\n"
-                "show_runtime_metrics  %s\n",
+                "show_runtime_metrics  %s\nenable_ctrl_enter     %s\n",
                 config.llm_runtime.empty() ? "(not set)" : config.llm_runtime.c_str(), yes(config.show_thinking),
-                yes(config.theme.emoji), yes(config.show_metrics));
+                yes(config.theme.emoji), yes(config.show_metrics), yes(config.ctrl_enter));
     for (int e = 0; e < ELEMENTS; ++e) {
         int c = config.theme.color[e];
         if (c >= 0)
@@ -84,6 +86,7 @@ std::string apply(Config & config, const std::string & name, const std::string &
     bool * flag = name == "--show_thinking" ? &config.show_thinking
                   : name == "--show_emoji" ? &config.theme.emoji
                   : name == "--show_runtime_metrics" ? &config.show_metrics
+                  : name == "--enable_ctrl_enter" ? &config.ctrl_enter
                                                       : nullptr;
     if (flag) {
         if (value != "t" && value != "true" && value != "f" && value != "false")
@@ -103,7 +106,7 @@ std::string apply(Config & config, const std::string & name, const std::string &
 
 bool is_setting(const std::string & word) {
     if (word == "--def_llm_runtime" || word == "--show_thinking" || word == "--show_emoji" ||
-        word == "--show_runtime_metrics")
+        word == "--show_runtime_metrics" || word == "--enable_ctrl_enter")
         return true;
     for (const char * element : ELEMENT_NAMES)
         if (word == std::string("--c") + element) return true;
@@ -132,12 +135,17 @@ int dispatch(const std::vector<std::string> & args) {
             words.push_back(args[i]);
             continue;
         }
-        if (i + 1 >= args.size())
+        // --enable_ctrl_enter may stand alone; the others need a value
+        bool alone = args[i] == "--enable_ctrl_enter";
+        std::string value = i + 1 < args.size() ? args[i + 1] : "";
+        bool has_value = i + 1 < args.size() &&
+                         (!alone || value == "t" || value == "true" || value == "f" || value == "false");
+        if (!has_value && !alone)
             return fail(args[i] + " needs a value (in PowerShell, quote a colour that starts with #)");
-        std::string error = apply(config, args[i], args[i + 1]);
+        std::string error = apply(config, args[i], has_value ? value : "t");
         if (!error.empty()) return fail(error);
         launch.dropped.push_back(i);
-        launch.dropped.push_back(++i);
+        if (has_value) launch.dropped.push_back(++i);
     }
     bool changed = !launch.dropped.empty();
     if (changed && !save_config(platform::config_file(), config)) return fail("could not save the config file");
