@@ -1,14 +1,13 @@
 // Windows: llama-cli writes to stdout here, so a pipe captures it. Its input is a pipe too:
-// shellm reads each line at the prompt, handles /cls, and passes the rest on.
+// shellm edits the message at the prompt, reading key events, and passes it on.
 #include "platform.hpp"
+#include "editor.hpp"
 #include "filter.hpp"
-#include "render.hpp"
 
 #include <windows.h>
 #include <shellapi.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -71,51 +70,108 @@ std::wstring environment(const wchar_t * name) {
     return std::wstring(buf.data(), n < buf.size() ? n : 0);
 }
 
-bool is_llama_chat(const std::string & program) {
-    std::string name = program.substr(program.find_last_of("/\\") + 1);
-    for (char & c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
-    return name == "llama-cli" || name == "llama-completion" || name == "llama";
+// is more text already waiting? then an Enter is part of a paste, not a key press
+bool more_typed(HANDLE in) {
+    Sleep(10);  // a paste arrives all at once; a person types far slower
+    INPUT_RECORD records[32];
+    DWORD n = 0;
+    if (!PeekConsoleInputW(in, records, 32, &n)) return false;
+    for (DWORD i = 0; i < n; ++i)
+        if (records[i].EventType == KEY_EVENT && records[i].Event.KeyEvent.bKeyDown &&
+            records[i].Event.KeyEvent.uChar.UnicodeChar != 0)
+            return true;
+    return false;
 }
 
-// one line typed at the console; false on Ctrl+C or Ctrl+Z
-bool read_line(std::wstring & line) {
-    std::vector<wchar_t> buf(32768);
-    line.clear();
-    while (line.empty() || line.back() != L'\n') {
-        DWORD n = 0;
-        if (!ReadConsoleW(GetStdHandle(STD_INPUT_HANDLE), buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr) || n == 0)
-            return false;
-        line.append(buf.data(), n);
-    }
-    while (!line.empty() && (line.back() == L'\n' || line.back() == L'\r')) line.pop_back();
-    return line.empty() || line[0] != L'\x1a';
-}
-
-// send one message to llama-cli; false when the input has ended
-bool send_message(HANDLE child, HANDLE out, bool multiline) {
-    std::wstring line;
-    for (bool more = false, first = true;;) {
-        if (!read_line(line)) return false;
-        if (!more && line == L"/cls") {
-            write_all(out, "\x1b[H\x1b[2J\x1b[3J> ");
+// the next key, with its modifiers; false if the console is gone
+bool read_key(HANDLE in, Key & key) {
+    wchar_t first_half = 0;  // emoji arrive as two halves
+    static bool pasted_return = false;
+    INPUT_RECORD record;
+    DWORD n = 0;
+    while (ReadConsoleInputW(in, &record, 1, &n) && n == 1) {
+        if (record.EventType != KEY_EVENT) continue;
+        const KEY_EVENT_RECORD & event = record.Event.KeyEvent;
+        wchar_t c = event.uChar.UnicodeChar;
+        if (!event.bKeyDown && !(event.wVirtualKeyCode == VK_MENU && c != 0)) continue;  // Alt+digits
+        bool after_return = pasted_return;
+        pasted_return = false;
+        DWORD state = event.dwControlKeyState;
+        key = Key();
+        key.shift = (state & SHIFT_PRESSED) != 0;
+        key.ctrl = (state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+        key.alt = (state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
+        auto is = [&key](Key::Kind kind) {
+            key.kind = kind;
+            return true;
+        };
+        if (event.wVirtualKeyCode == VK_RETURN || c == L'\r') {
+            if (!key.shift && !key.ctrl && !key.alt && more_typed(in)) {
+                key.text = "\n";
+                pasted_return = true;
+                return true;
+            }
+            return is(Key::Enter);
+        }
+        switch (event.wVirtualKeyCode) {
+            case VK_BACK: return is(key.ctrl ? Key::DeleteWord : Key::Backspace);
+            case VK_DELETE: return is(Key::Delete);
+            case VK_LEFT: return is(Key::Left);
+            case VK_RIGHT: return is(Key::Right);
+            case VK_UP: return is(Key::Up);
+            case VK_DOWN: return is(Key::Down);
+            case VK_HOME: return is(Key::Home);
+            case VK_END: return is(Key::End);
+        }
+        switch (c) {
+            case 1: return is(Key::Home);
+            case 3: return is(Key::Interrupt);
+            case 4: case 26: return is(Key::Eof);
+            case 5: return is(Key::End);
+            case 12: return is(Key::ClearScreen);
+            case 21: return is(Key::ClearLine);
+            case 23: return is(Key::DeleteWord);
+            case L'\n':
+                if (after_return) continue;  // the rest of a pasted line break
+                return is(Key::LineFeed);
+        }
+        if (c == L'\t') {
+            key.text = "\t";
+            return true;
+        }
+        if (c < 32 || c == 127) continue;
+        if (c >= 0xD800 && c < 0xDC00) {
+            first_half = c;
             continue;
         }
-        // llama-cli takes a trailing \ or / as a key, not as text: remove it from the screen
-        if (!line.empty() && (line.back() == L'\\' || line.back() == L'/')) {
-            int rows = 24, cols = 80;
-            terminal_size(rows, cols);
-            int end = (first ? 2 : 0) + display_width(to_utf8(line));  // "> " precedes the first line
-            write_all(out, "\x1b[A\x1b[" + std::to_string((end - 1) % cols + 1) + "G\x1b[K\x1b[B\r");
-        }
-        first = false;
-        write_all(child, to_utf8(line) + "\n");
-        // the same continuation rules as llama-cli: a trailing \ flips multiline mode, / ends it
-        more = multiline;
-        if (!line.empty() && line.back() == L'\\') more = !multiline;
-        if (!line.empty() && line.back() == L'/') more = false;
-        if (!more) return true;
+        std::wstring wide(1, c);
+        if (c >= 0xDC00 && c < 0xE000 && first_half != 0) wide.insert(wide.begin(), first_half);
+        for (int i = 0; i < (event.wRepeatCount > 1 ? event.wRepeatCount : 1); ++i) key.text += to_utf8(wide);
+        return true;
     }
+    return false;
+}
+
+// let the user write a message at the prompt; false when they want to leave
+bool edit_message(Editor & editor, const std::string & prompt, HANDLE out) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    // key events, including Ctrl+C as a key
+    DWORD editing = g_in_mode & ~(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+                                  ENABLE_VIRTUAL_TERMINAL_INPUT);
+    SetConsoleMode(in, editing);
+    int rows = 24, cols = 80;
+    terminal_size(rows, cols);
+    editor.resize(rows, cols);
+    write_all(out, editor.start(prompt));
+    Editor::Result result = Editor::Result::Editing;
+    for (Key key; result == Editor::Result::Editing && read_key(in, key);) {
+        if (terminal_size(rows, cols)) editor.resize(rows, cols);
+        std::string screen;
+        result = editor.press(key, screen);
+        write_all(out, screen);
+    }
+    SetConsoleMode(in, editing | ENABLE_PROCESSED_INPUT);  // Ctrl+C stops the answer again
+    return result == Editor::Result::Submit;
 }
 
 }  // namespace
@@ -180,9 +236,7 @@ int run(const Launch & launch) {
     HANDLE read_end = nullptr, write_end = nullptr;
     HANDLE child_in = nullptr, keys = nullptr;  // two ends of llama-cli's input pipe
     bool chat = is_llama_chat(program);
-    bool multiline = false;
-    for (auto & arg : launch.command)
-        if (arg == "-mli" || arg == "--multiline-input") multiline = true;
+    bool multiline = has_multiline_flag(launch.command);
 
     if (interactive) {
         SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
@@ -203,7 +257,7 @@ int run(const Launch & launch) {
             }
             SetHandleInformation(keys, HANDLE_FLAG_INHERIT, 0);
             si.hStdInput = child_in;
-            SetConsoleMode(in, g_in_mode | ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+            SetConsoleMode(in, (g_in_mode | ENABLE_PROCESSED_INPUT) & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT));
             command += L" --color on";
             std::puts("shellm: starting, loading the model may take a while...");
             std::fflush(stdout);
@@ -226,6 +280,7 @@ int run(const Launch & launch) {
         Filter filter;
         filter.set_external_echo();
         filter.configure(launch.config);
+        Editor editor(launch.config.ctrl_enter);
         char buf[8192];
         DWORD n = 0;
         for (;;) {
@@ -247,9 +302,12 @@ int run(const Launch & launch) {
                 DWORD waiting = 0;
                 Sleep(30);  // only read once llama-cli has nothing more to say
                 if (PeekNamedPipe(read_end, nullptr, 0, nullptr, &waiting, nullptr) && waiting == 0) {
+                    std::string prompt = filter.prompt();
                     filter.input_sent();
-                    if (!send_message(keys, out, multiline)) {
-                        CloseHandle(keys);  // end of input: llama-cli exits
+                    bool send = edit_message(editor, prompt, out);
+                    write_all(keys, encode_for_llama(send ? editor.message() : "/exit", multiline));
+                    if (!send) {
+                        CloseHandle(keys);
                         keys = nullptr;
                     }
                 }

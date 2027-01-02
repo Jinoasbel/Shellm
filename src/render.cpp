@@ -604,6 +604,8 @@ int display_width(std::string_view s) {
     return w;
 }
 
+size_t next_character(std::string_view s, size_t at, int & width) { return cluster(s, at, width); }
+
 std::string without_emoji(std::string_view s, bool at_gap) {
     static const struct { char32_t emoji; const char * plain; } PLAIN[] = {
         {0x2705, "✓"}, {0x2714, "✓"}, {0x2611, "✓"}, {0x274C, "✗"}, {0x274E, "✗"}, {0x2716, "✗"},

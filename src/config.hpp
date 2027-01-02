@@ -9,6 +9,7 @@ struct Config {
     std::string llm_runtime;  // run when shellm is given only that program's flags
     bool show_thinking = true;
     bool show_metrics = true;  // llama-cli's "[ Prompt: ... | Generation: ... ]" line
+    bool ctrl_enter = false;   // Enter makes a new line, Ctrl+Enter sends
     Theme theme;
 };
 

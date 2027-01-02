@@ -9,7 +9,7 @@
 namespace {
 
 const std::string HEADER = std::string("SHLM") + '\x01';
-enum Tag : unsigned char { LLM_RUNTIME = 1, SHOW_THINKING = 2, SHOW_EMOJI = 3, SHOW_METRICS = 4 };
+enum Tag : unsigned char { LLM_RUNTIME = 1, SHOW_THINKING = 2, SHOW_EMOJI = 3, SHOW_METRICS = 4, CTRL_ENTER = 5 };
 constexpr int COLORS = 16;  // plus the Element number
 
 void put(std::string & out, int tag, const std::string & value) {
@@ -58,6 +58,7 @@ Config load_config(const std::filesystem::path & file) {
         if (tag == SHOW_THINKING && length == 1) config.show_thinking = data[i] != 0;
         if (tag == SHOW_EMOJI && length == 1) config.theme.emoji = data[i] != 0;
         if (tag == SHOW_METRICS && length == 1) config.show_metrics = data[i] != 0;
+        if (tag == CTRL_ENTER && length == 1) config.ctrl_enter = data[i] != 0;
         if (tag >= COLORS && tag < COLORS + ELEMENTS && length == 3)
             config.theme.color[tag - COLORS] = (byte(i) << 16) | (byte(i + 1) << 8) | byte(i + 2);
         i += length;
@@ -71,6 +72,7 @@ bool save_config(const std::filesystem::path & file, const Config & config) {
     put(data, SHOW_THINKING, flag(config.show_thinking));
     put(data, SHOW_EMOJI, flag(config.theme.emoji));
     put(data, SHOW_METRICS, flag(config.show_metrics));
+    put(data, CTRL_ENTER, flag(config.ctrl_enter));
     for (int e = 0; e < ELEMENTS; ++e) {
         int c = config.theme.color[e];
         if (c >= 0) put(data, COLORS + e, {static_cast<char>(c >> 16), static_cast<char>(c >> 8), static_cast<char>(c)});
